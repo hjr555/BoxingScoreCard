@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Gauge, Paragraph, Row, Table, TableState},
+    widgets::{Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Table, TableState},
     Frame,
 };
 
@@ -253,9 +253,27 @@ fn draw_home(f: &mut Frame, app: &mut App) {
                     },
                 ]);
 
-                let score_line = Line::from(format!("{:>3} - {:<3}", tot_a, tot_b));
+                let is_selected = idx == app.selected_match_idx;
+                let score_line = if !is_selected && tot_a != tot_b {
+                    let win_style = Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD);
+                    let lose_style = Style::default().fg(Color::Gray);
+                    let (style_a, style_b) = if tot_a > tot_b {
+                        (win_style, lose_style)
+                    } else {
+                        (lose_style, win_style)
+                    };
+                    Line::from(vec![
+                        Span::styled(format!("{:>3}", tot_a), style_a),
+                        Span::styled(" - ", Style::default().fg(Color::DarkGray)),
+                        Span::styled(format!("{:<3}", tot_b), style_b),
+                    ])
+                } else {
+                    Line::from(format!("{:>3} - {:<3}", tot_a, tot_b))
+                };
 
-                let style = if idx == app.selected_match_idx {
+                let style = if is_selected {
                     Style::default()
                         .fg(Color::Black)
                         .bg(Color::Cyan)
@@ -1633,38 +1651,64 @@ fn draw_scorecard_table(
     // Walkout row before Round 1
     match &m.walkout_score {
         Some(w) => {
-            rows.push(
-                Row::new(vec![
-                    "Walkout".to_string(),
-                    format!("{}", w.fighter_a_score),
-                    format!("{}", w.fighter_b_score),
-                ])
-                .style(
-                    Style::default()
-                        .fg(Color::LightMagenta)
-                        .add_modifier(Modifier::ITALIC | Modifier::BOLD),
-                ),
-            );
+            let label_style = Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::ITALIC);
+            let win_style = Style::default()
+                .fg(Color::LightMagenta)
+                .add_modifier(Modifier::BOLD | Modifier::ITALIC);
+            let lose_style = Style::default()
+                .fg(Color::Gray)
+                .add_modifier(Modifier::ITALIC);
+            let tie_style = Style::default()
+                .fg(Color::LightMagenta)
+                .add_modifier(Modifier::ITALIC);
+            let (style_a, style_b) = if w.fighter_a_score > w.fighter_b_score {
+                (win_style, lose_style)
+            } else if w.fighter_b_score > w.fighter_a_score {
+                (lose_style, win_style)
+            } else {
+                (tie_style, tie_style)
+            };
+            rows.push(Row::new(vec![
+                Cell::from("Walkout").style(label_style),
+                Cell::from(format!("{}", w.fighter_a_score)).style(style_a),
+                Cell::from(format!("{}", w.fighter_b_score)).style(style_b),
+            ]));
         }
         None => {
-            let (wa, wb) = m
-                .active_round
-                .as_ref()
-                .filter(|r| r.is_walkout())
-                .map(|r| {
-                    (
-                        format!("{}*", r.fighter_a_score),
-                        format!("{}*", r.fighter_b_score),
-                    )
-                })
-                .unwrap_or_else(|| ("—".to_string(), "—".to_string()));
-            rows.push(
-                Row::new(vec!["Walkout".to_string(), wa, wb]).style(
-                    Style::default()
-                        .fg(Color::Magenta)
-                        .add_modifier(Modifier::ITALIC),
-                ),
-            );
+            let base_style = Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::ITALIC);
+            if let Some(r) = m.active_round.as_ref().filter(|r| r.is_walkout()) {
+                let win_style = Style::default()
+                    .fg(Color::LightMagenta)
+                    .add_modifier(Modifier::BOLD | Modifier::ITALIC);
+                let lose_style = Style::default()
+                    .fg(Color::Gray)
+                    .add_modifier(Modifier::ITALIC);
+                let (style_a, style_b) = if r.fighter_a_score > r.fighter_b_score {
+                    (win_style, lose_style)
+                } else if r.fighter_b_score > r.fighter_a_score {
+                    (lose_style, win_style)
+                } else {
+                    (base_style, base_style)
+                };
+                rows.push(Row::new(vec![
+                    Cell::from("Walkout").style(base_style),
+                    Cell::from(format!("{}*", r.fighter_a_score)).style(style_a),
+                    Cell::from(format!("{}*", r.fighter_b_score)).style(style_b),
+                ]));
+            } else {
+                rows.push(
+                    Row::new(vec![
+                        Cell::from("Walkout"),
+                        Cell::from("—"),
+                        Cell::from("—"),
+                    ])
+                    .style(base_style),
+                );
+            }
         }
     }
 
@@ -1678,37 +1722,63 @@ fn draw_scorecard_table(
             .unwrap_or(false);
 
     for r in &m.locked_rounds {
-        let style = if r.fighter_a_score > r.fighter_b_score {
-            Style::default().fg(Color::LightRed)
+        let (label_style, style_a, style_b) = if r.fighter_a_score > r.fighter_b_score {
+            (
+                Style::default().fg(Color::LightRed),
+                Style::default()
+                    .fg(Color::LightRed)
+                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(Color::Gray),
+            )
         } else if r.fighter_b_score > r.fighter_a_score {
-            Style::default().fg(Color::LightBlue)
+            (
+                Style::default().fg(Color::LightBlue),
+                Style::default().fg(Color::Gray),
+                Style::default()
+                    .fg(Color::LightBlue)
+                    .add_modifier(Modifier::BOLD),
+            )
         } else {
-            Style::default().fg(Color::Yellow)
+            let tie = Style::default().fg(Color::Yellow);
+            (tie, tie, tie)
         };
-        rows.push(
-            Row::new(vec![
-                format!("R{}", r.round_number),
-                format!("{}", r.fighter_a_score),
-                format!("{}", r.fighter_b_score),
-            ])
-            .style(style),
-        );
+        rows.push(Row::new(vec![
+            Cell::from(format!("R{}", r.round_number)).style(label_style),
+            Cell::from(format!("{}", r.fighter_a_score)).style(style_a),
+            Cell::from(format!("{}", r.fighter_b_score)).style(style_b),
+        ]));
     }
 
     if let Some(active) = &m.active_round {
         if !active.is_walkout() {
-            rows.push(
-                Row::new(vec![
-                    format!("▶ R{}", active.round_number),
-                    format!("{}*", active.fighter_a_score),
-                    format!("{}*", active.fighter_b_score),
-                ])
-                .style(
+            let (label_style, style_a, style_b) = if active.fighter_a_score > active.fighter_b_score
+            {
+                (
+                    Style::default().fg(Color::Cyan),
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(Color::LightCyan)
                         .add_modifier(Modifier::BOLD),
-                ),
-            );
+                    Style::default().fg(Color::Cyan),
+                )
+            } else if active.fighter_b_score > active.fighter_a_score {
+                (
+                    Style::default().fg(Color::Cyan),
+                    Style::default().fg(Color::Cyan),
+                    Style::default()
+                        .fg(Color::LightCyan)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                let even = Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD);
+                (even, even, even)
+            };
+            rows.push(Row::new(vec![
+                Cell::from(format!("▶ R{}", active.round_number)).style(label_style),
+                Cell::from(format!("{}*", active.fighter_a_score)).style(style_a),
+                Cell::from(format!("{}*", active.fighter_b_score)).style(style_b),
+            ]));
         }
     }
 
@@ -1742,18 +1812,31 @@ fn draw_scorecard_table(
     }
 
     let (tot_a, tot_b) = m.total_scores();
-    rows.push(
-        Row::new(vec![
-            "TOTAL".to_string(),
-            format!("{}", tot_a),
-            format!("{}", tot_b),
-        ])
-        .style(
+    let total_label_style = Style::default()
+        .fg(Color::Green)
+        .add_modifier(Modifier::BOLD);
+    let (tot_style_a, tot_style_b) = if tot_a > tot_b {
+        (
             Style::default()
-                .fg(Color::Green)
+                .fg(Color::LightGreen)
                 .add_modifier(Modifier::BOLD),
-        ),
-    );
+            Style::default().fg(Color::Gray),
+        )
+    } else if tot_b > tot_a {
+        (
+            Style::default().fg(Color::Gray),
+            Style::default()
+                .fg(Color::LightGreen)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        (total_label_style, total_label_style)
+    };
+    rows.push(Row::new(vec![
+        Cell::from("TOTAL").style(total_label_style),
+        Cell::from(format!("{}", tot_a)).style(tot_style_a),
+        Cell::from(format!("{}", tot_b)).style(tot_style_b),
+    ]));
 
     let row_count = rows.len();
     let col_widths = [
@@ -2470,6 +2553,150 @@ mod tests {
         assert!(overlay_str.contains("[Enter] Use Fighter"));
         assert!(overlay_str.contains("[Esc] Back"));
         assert!(app.clickable_links.is_empty());
+    }
+
+    #[test]
+    fn test_scorecard_highlights_winning_score_bold_and_brighter_issue_29() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_issue_29.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        let mut m = BoxingMatch::new(
+            "Oleksandr Usyk",
+            "Tyson Fury",
+            NaiveDate::from_ymd_opt(2024, 5, 18).unwrap(),
+        );
+        // Walkout: 10-9 Usyk
+        m.deduct_point(FighterSide::FighterB);
+        m.lock_round();
+        // R1: 10-9 Usyk (A wins)
+        m.deduct_point(FighterSide::FighterB);
+        m.lock_round();
+        // R2: 9-10 Fury (B wins)
+        m.deduct_point(FighterSide::FighterA);
+        m.lock_round();
+        // R3: 10-10 (tied)
+        m.lock_round();
+        // R4: 10-9 Usyk (A wins -> TOTAL 39 - 38)
+        m.deduct_point(FighterSide::FighterB);
+        m.lock_round();
+        // Active R5: 10*-9* Usyk leading
+        m.deduct_point(FighterSide::FighterB);
+
+        app.start_scoring_match(m.clone());
+
+        let backend = TestBackend::new(104, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+
+        let scorecard_x_start = 70u16;
+        let find_scorecard_row = |label: &str| -> (u16, String) {
+            for y in 0..buf.area.height {
+                let row_str: String = (scorecard_x_start..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                if row_str.contains(label) {
+                    return (y, row_str);
+                }
+            }
+            panic!("Could not find scorecard row containing '{}'", label);
+        };
+        let cell_at_substr = |y: u16, row_str: &str, needle: &str, occurrence: usize| {
+            let mut search_from = 0usize;
+            for i in 0..=occurrence {
+                let rel_byte = row_str[search_from..]
+                    .find(needle)
+                    .unwrap_or_else(|| panic!("Missing '{}' (#{} in '{}')", needle, i, row_str));
+                let byte_pos = search_from + rel_byte;
+                if i == occurrence {
+                    let char_col = row_str[..byte_pos].chars().count() as u16;
+                    return &buf[(scorecard_x_start + char_col, y)];
+                }
+                search_from = byte_pos + needle.len();
+            }
+            unreachable!()
+        };
+
+        // 1. Locked R1 (10-9): Fighter A's 10 is BOLD + LightRed; Fighter B's 9 is non-bold + Gray
+        let (r1_y, r1_str) = find_scorecard_row("R1 ");
+        let r1_a = cell_at_substr(r1_y, &r1_str, "10", 0);
+        let r1_b = cell_at_substr(r1_y, &r1_str, "9", 0);
+        assert_eq!(r1_a.fg, Color::LightRed);
+        assert!(r1_a.modifier.contains(Modifier::BOLD));
+        assert_eq!(r1_b.fg, Color::Gray);
+        assert!(!r1_b.modifier.contains(Modifier::BOLD));
+
+        // 2. Locked R2 (9-10): Fighter A's 9 is non-bold + Gray; Fighter B's 10 is BOLD + LightBlue
+        let (r2_y, r2_str) = find_scorecard_row("R2 ");
+        let r2_a = cell_at_substr(r2_y, &r2_str, "9", 0);
+        let r2_b = cell_at_substr(r2_y, &r2_str, "10", 0);
+        assert_eq!(r2_a.fg, Color::Gray);
+        assert!(!r2_a.modifier.contains(Modifier::BOLD));
+        assert_eq!(r2_b.fg, Color::LightBlue);
+        assert!(r2_b.modifier.contains(Modifier::BOLD));
+
+        // 3. Tied R3 (10-10): both non-bold Yellow
+        let (r3_y, r3_str) = find_scorecard_row("R3 ");
+        let r3_a = cell_at_substr(r3_y, &r3_str, "10", 0);
+        let r3_b = cell_at_substr(r3_y, &r3_str, "10", 1);
+        assert_eq!(r3_a.fg, Color::Yellow);
+        assert!(!r3_a.modifier.contains(Modifier::BOLD));
+        assert_eq!(r3_b.fg, Color::Yellow);
+        assert!(!r3_b.modifier.contains(Modifier::BOLD));
+
+        // 4. Active R5 (10*-9*): leading 10* is BOLD + LightCyan; trailing 9* is non-bold + Cyan
+        let (r5_y, r5_str) = find_scorecard_row("▶ R5");
+        let r5_a = cell_at_substr(r5_y, &r5_str, "10*", 0);
+        let r5_b = cell_at_substr(r5_y, &r5_str, "9*", 0);
+        assert_eq!(r5_a.fg, Color::LightCyan);
+        assert!(r5_a.modifier.contains(Modifier::BOLD));
+        assert_eq!(r5_b.fg, Color::Cyan);
+        assert!(!r5_b.modifier.contains(Modifier::BOLD));
+
+        // 5. TOTAL (39-38): winning 39 is BOLD + LightGreen; losing 38 is non-bold + Gray
+        let (tot_y, tot_str) = find_scorecard_row("TOTAL");
+        let tot_a = cell_at_substr(tot_y, &tot_str, "39", 0);
+        let tot_b = cell_at_substr(tot_y, &tot_str, "38", 0);
+        assert_eq!(tot_a.fg, Color::LightGreen);
+        assert!(tot_a.modifier.contains(Modifier::BOLD));
+        assert_eq!(tot_b.fg, Color::Gray);
+        assert!(!tot_b.modifier.contains(Modifier::BOLD));
+
+        // 6. Matches list Scorecard column (unselected row): winning 39 is BOLD + White; 38 is non-bold + Gray
+        let top_match = BoxingMatch::new(
+            "Naoya Inoue",
+            "Luis Nery",
+            NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
+        );
+        app.matches = vec![top_match, m];
+        app.selected_match_idx = 0;
+        app.screen = Screen::Home;
+        let home_backend = TestBackend::new(104, 22);
+        let mut home_term = Terminal::new(home_backend).unwrap();
+        home_term.draw(|f| draw(f, &mut app)).unwrap();
+        let home_buf = home_term.backend().buffer();
+
+        let (home_y, home_row) = (0..home_buf.area.height)
+            .find_map(|y| {
+                let s: String = (0..home_buf.area.width)
+                    .map(|x| home_buf[(x, y)].symbol())
+                    .collect();
+                if s.contains("39 - 38") {
+                    Some((y, s))
+                } else {
+                    None
+                }
+            })
+            .expect("Unselected match row with '39 - 38'");
+        let idx_39 = home_row[..home_row.find("39 - 38").unwrap()].chars().count() as u16;
+        let idx_38 = idx_39 + 5; // "39 - " is 5 chars
+        let home_win = &home_buf[(idx_39, home_y)];
+        let home_lose = &home_buf[(idx_38, home_y)];
+        assert_eq!(home_win.fg, Color::White);
+        assert!(home_win.modifier.contains(Modifier::BOLD));
+        assert_eq!(home_lose.fg, Color::Gray);
+        assert!(!home_lose.modifier.contains(Modifier::BOLD));
     }
 
     fn buffer_to_svg(buf: &ratatui::buffer::Buffer, title: &str) -> String {
