@@ -655,16 +655,16 @@
   <text x="495.0" y="229.5" fill="#0d1117" class="term-text" font-weight="bold">9</text>
   <text x="648.0" y="229.5" fill="#58a6ff" class="term-text">│</text>
   <text x="657.0" y="229.5" fill="#e6edf3" class="term-text">│</text>
-  <text x="666.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">W</text>
-  <text x="675.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">a</text>
-  <text x="684.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">l</text>
-  <text x="693.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">k</text>
-  <text x="702.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">o</text>
-  <text x="711.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">u</text>
-  <text x="720.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">t</text>
+  <text x="666.0" y="229.5" fill="#8957e5" class="term-text" font-style="italic">W</text>
+  <text x="675.0" y="229.5" fill="#8957e5" class="term-text" font-style="italic">a</text>
+  <text x="684.0" y="229.5" fill="#8957e5" class="term-text" font-style="italic">l</text>
+  <text x="693.0" y="229.5" fill="#8957e5" class="term-text" font-style="italic">k</text>
+  <text x="702.0" y="229.5" fill="#8957e5" class="term-text" font-style="italic">o</text>
+  <text x="711.0" y="229.5" fill="#8957e5" class="term-text" font-style="italic">u</text>
+  <text x="720.0" y="229.5" fill="#8957e5" class="term-text" font-style="italic">t</text>
   <text x="756.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">1</text>
   <text x="765.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">0</text>
-  <text x="855.0" y="229.5" fill="#d2a8ff" class="term-text" font-weight="bold" font-style="italic">9</text>
+  <text x="855.0" y="229.5" fill="#8b949e" class="term-text" font-style="italic">9</text>
   <text x="936.0" y="229.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="248.5" fill="#ff7b72" class="term-text">│</text>
   <text x="333.0" y="248.5" fill="#ff7b72" class="term-text">│</text>
@@ -699,9 +699,9 @@
   <text x="657.0" y="267.5" fill="#e6edf3" class="term-text">│</text>
   <text x="666.0" y="267.5" fill="#ff7b72" class="term-text">R</text>
   <text x="675.0" y="267.5" fill="#ff7b72" class="term-text">1</text>
-  <text x="756.0" y="267.5" fill="#ff7b72" class="term-text">1</text>
-  <text x="765.0" y="267.5" fill="#ff7b72" class="term-text">0</text>
-  <text x="855.0" y="267.5" fill="#ff7b72" class="term-text">9</text>
+  <text x="756.0" y="267.5" fill="#ff7b72" class="term-text" font-weight="bold">1</text>
+  <text x="765.0" y="267.5" fill="#ff7b72" class="term-text" font-weight="bold">0</text>
+  <text x="855.0" y="267.5" fill="#8b949e" class="term-text">9</text>
   <text x="936.0" y="267.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="286.5" fill="#ff7b72" class="term-text">│</text>
   <text x="333.0" y="286.5" fill="#ff7b72" class="term-text">│</text>
@@ -710,9 +710,9 @@
   <text x="657.0" y="286.5" fill="#e6edf3" class="term-text">│</text>
   <text x="666.0" y="286.5" fill="#ff7b72" class="term-text">R</text>
   <text x="675.0" y="286.5" fill="#ff7b72" class="term-text">2</text>
-  <text x="756.0" y="286.5" fill="#ff7b72" class="term-text">1</text>
-  <text x="765.0" y="286.5" fill="#ff7b72" class="term-text">0</text>
-  <text x="855.0" y="286.5" fill="#ff7b72" class="term-text">9</text>
+  <text x="756.0" y="286.5" fill="#ff7b72" class="term-text" font-weight="bold">1</text>
+  <text x="765.0" y="286.5" fill="#ff7b72" class="term-text" font-weight="bold">0</text>
+  <text x="855.0" y="286.5" fill="#8b949e" class="term-text">9</text>
   <text x="936.0" y="286.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="305.5" fill="#ff7b72" class="term-text">│</text>
   <text x="117.0" y="305.5" fill="#8b949e" class="term-text">[</text>
@@ -741,9 +741,9 @@
   <text x="657.0" y="305.5" fill="#e6edf3" class="term-text">│</text>
   <text x="666.0" y="305.5" fill="#58a6ff" class="term-text">R</text>
   <text x="675.0" y="305.5" fill="#58a6ff" class="term-text">3</text>
-  <text x="756.0" y="305.5" fill="#58a6ff" class="term-text">9</text>
-  <text x="855.0" y="305.5" fill="#58a6ff" class="term-text">1</text>
-  <text x="864.0" y="305.5" fill="#58a6ff" class="term-text">0</text>
+  <text x="756.0" y="305.5" fill="#8b949e" class="term-text">9</text>
+  <text x="855.0" y="305.5" fill="#58a6ff" class="term-text" font-weight="bold">1</text>
+  <text x="864.0" y="305.5" fill="#58a6ff" class="term-text" font-weight="bold">0</text>
   <text x="936.0" y="305.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="324.5" fill="#ff7b72" class="term-text">│</text>
   <text x="333.0" y="324.5" fill="#ff7b72" class="term-text">│</text>
@@ -752,9 +752,9 @@
   <text x="657.0" y="324.5" fill="#e6edf3" class="term-text">│</text>
   <text x="666.0" y="324.5" fill="#58a6ff" class="term-text">R</text>
   <text x="675.0" y="324.5" fill="#58a6ff" class="term-text">4</text>
-  <text x="756.0" y="324.5" fill="#58a6ff" class="term-text">9</text>
-  <text x="855.0" y="324.5" fill="#58a6ff" class="term-text">1</text>
-  <text x="864.0" y="324.5" fill="#58a6ff" class="term-text">0</text>
+  <text x="756.0" y="324.5" fill="#8b949e" class="term-text">9</text>
+  <text x="855.0" y="324.5" fill="#58a6ff" class="term-text" font-weight="bold">1</text>
+  <text x="864.0" y="324.5" fill="#58a6ff" class="term-text" font-weight="bold">0</text>
   <text x="936.0" y="324.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="343.5" fill="#ff7b72" class="term-text">│</text>
   <text x="333.0" y="343.5" fill="#ff7b72" class="term-text">│</text>
@@ -763,9 +763,9 @@
   <text x="657.0" y="343.5" fill="#e6edf3" class="term-text">│</text>
   <text x="666.0" y="343.5" fill="#58a6ff" class="term-text">R</text>
   <text x="675.0" y="343.5" fill="#58a6ff" class="term-text">5</text>
-  <text x="756.0" y="343.5" fill="#58a6ff" class="term-text">9</text>
-  <text x="855.0" y="343.5" fill="#58a6ff" class="term-text">1</text>
-  <text x="864.0" y="343.5" fill="#58a6ff" class="term-text">0</text>
+  <text x="756.0" y="343.5" fill="#8b949e" class="term-text">9</text>
+  <text x="855.0" y="343.5" fill="#58a6ff" class="term-text" font-weight="bold">1</text>
+  <text x="864.0" y="343.5" fill="#58a6ff" class="term-text" font-weight="bold">0</text>
   <text x="936.0" y="343.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="362.5" fill="#ff7b72" class="term-text">│</text>
   <text x="333.0" y="362.5" fill="#ff7b72" class="term-text">│</text>
@@ -774,23 +774,23 @@
   <text x="657.0" y="362.5" fill="#e6edf3" class="term-text">│</text>
   <text x="666.0" y="362.5" fill="#58a6ff" class="term-text">R</text>
   <text x="675.0" y="362.5" fill="#58a6ff" class="term-text">6</text>
-  <text x="756.0" y="362.5" fill="#58a6ff" class="term-text">9</text>
-  <text x="855.0" y="362.5" fill="#58a6ff" class="term-text">1</text>
-  <text x="864.0" y="362.5" fill="#58a6ff" class="term-text">0</text>
+  <text x="756.0" y="362.5" fill="#8b949e" class="term-text">9</text>
+  <text x="855.0" y="362.5" fill="#58a6ff" class="term-text" font-weight="bold">1</text>
+  <text x="864.0" y="362.5" fill="#58a6ff" class="term-text" font-weight="bold">0</text>
   <text x="936.0" y="362.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="381.5" fill="#ff7b72" class="term-text">│</text>
   <text x="333.0" y="381.5" fill="#ff7b72" class="term-text">│</text>
   <text x="342.0" y="381.5" fill="#58a6ff" class="term-text">│</text>
   <text x="648.0" y="381.5" fill="#58a6ff" class="term-text">│</text>
   <text x="657.0" y="381.5" fill="#e6edf3" class="term-text">│</text>
-  <text x="666.0" y="381.5" fill="#39c5cf" class="term-text" font-weight="bold">▶</text>
-  <text x="684.0" y="381.5" fill="#39c5cf" class="term-text" font-weight="bold">R</text>
-  <text x="693.0" y="381.5" fill="#39c5cf" class="term-text" font-weight="bold">7</text>
-  <text x="756.0" y="381.5" fill="#39c5cf" class="term-text" font-weight="bold">1</text>
-  <text x="765.0" y="381.5" fill="#39c5cf" class="term-text" font-weight="bold">0</text>
-  <text x="774.0" y="381.5" fill="#39c5cf" class="term-text" font-weight="bold">*</text>
-  <text x="855.0" y="381.5" fill="#39c5cf" class="term-text" font-weight="bold">9</text>
-  <text x="864.0" y="381.5" fill="#39c5cf" class="term-text" font-weight="bold">*</text>
+  <text x="666.0" y="381.5" fill="#39c5cf" class="term-text">▶</text>
+  <text x="684.0" y="381.5" fill="#39c5cf" class="term-text">R</text>
+  <text x="693.0" y="381.5" fill="#39c5cf" class="term-text">7</text>
+  <text x="756.0" y="381.5" fill="#56d4dd" class="term-text" font-weight="bold">1</text>
+  <text x="765.0" y="381.5" fill="#56d4dd" class="term-text" font-weight="bold">0</text>
+  <text x="774.0" y="381.5" fill="#56d4dd" class="term-text" font-weight="bold">*</text>
+  <text x="855.0" y="381.5" fill="#39c5cf" class="term-text">9</text>
+  <text x="864.0" y="381.5" fill="#39c5cf" class="term-text">*</text>
   <text x="936.0" y="381.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="400.5" fill="#ff7b72" class="term-text">│</text>
   <text x="333.0" y="400.5" fill="#ff7b72" class="term-text">│</text>
@@ -808,10 +808,10 @@
   <text x="684.0" y="419.5" fill="#2ea043" class="term-text" font-weight="bold">T</text>
   <text x="693.0" y="419.5" fill="#2ea043" class="term-text" font-weight="bold">A</text>
   <text x="702.0" y="419.5" fill="#2ea043" class="term-text" font-weight="bold">L</text>
-  <text x="756.0" y="419.5" fill="#2ea043" class="term-text" font-weight="bold">5</text>
-  <text x="765.0" y="419.5" fill="#2ea043" class="term-text" font-weight="bold">6</text>
-  <text x="855.0" y="419.5" fill="#2ea043" class="term-text" font-weight="bold">5</text>
-  <text x="864.0" y="419.5" fill="#2ea043" class="term-text" font-weight="bold">8</text>
+  <text x="756.0" y="419.5" fill="#8b949e" class="term-text">5</text>
+  <text x="765.0" y="419.5" fill="#8b949e" class="term-text">6</text>
+  <text x="855.0" y="419.5" fill="#3fb950" class="term-text" font-weight="bold">5</text>
+  <text x="864.0" y="419.5" fill="#3fb950" class="term-text" font-weight="bold">8</text>
   <text x="936.0" y="419.5" fill="#e6edf3" class="term-text">│</text>
   <text x="27.0" y="438.5" fill="#ff7b72" class="term-text">└</text>
   <text x="36.0" y="438.5" fill="#ff7b72" class="term-text">─</text>
