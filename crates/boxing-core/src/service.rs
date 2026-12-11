@@ -21,7 +21,7 @@ impl<R: MatchRepository> ScoringService<R> {
 
     pub fn list_matches(&self) -> Result<Vec<BoxingMatch>, StorageError> {
         let mut matches = self.repository.list_matches()?;
-        matches.sort_by(|a, b| b.date.cmp(&a.date));
+        matches.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.id.cmp(&b.id)));
         Ok(matches)
     }
 

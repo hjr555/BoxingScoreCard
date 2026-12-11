@@ -1,7 +1,9 @@
-use crate::app::{App, FinishField, FormField, Screen, APP_VERSION, RELEASES_URL};
+use crate::app::{
+    App, FinishField, FormField, Screen, SettingsAction, SettingsField, APP_VERSION, RELEASES_URL,
+};
 use boxing_core::{fighter_last_name, FighterSide, TimerPhase};
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Gauge, Paragraph, Row, Table, TableState},
@@ -12,6 +14,51 @@ const BOXREC_URL_PREFIX: &str = "https://boxrec.com/en/box-pro/";
 
 fn boxrec_url(id: &str) -> String {
     format!("{}{}", BOXREC_URL_PREFIX, id.trim())
+}
+
+fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut out: String = text.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Returns the visible trailing slice of `text` that fits inside `inner_width` (leaving 1 cell for the cursor
+/// when scrolling) along with the cursor column offset.
+fn visible_input_window(text: &str, inner_width: u16) -> (&str, u16) {
+    if inner_width == 0 {
+        return ("", 0);
+    }
+    let char_count = text.chars().count();
+    let max_w = inner_width as usize;
+    if char_count < max_w {
+        (text, char_count as u16)
+    } else {
+        let keep = max_w.saturating_sub(1);
+        let start_byte = text
+            .char_indices()
+            .rev()
+            .nth(keep.saturating_sub(1))
+            .map(|(idx, _)| idx)
+            .unwrap_or(text.len());
+        (&text[start_byte..], keep as u16)
+    }
+}
+
+fn set_input_cursor_at(f: &mut Frame, box_area: Rect, offset: u16) {
+    let max_w = box_area.width.saturating_sub(2);
+    if max_w > 0 && box_area.height >= 3 {
+        let clamped = offset.min(max_w.saturating_sub(1));
+        f.set_cursor_position(Position::new(box_area.x + 1 + clamped, box_area.y + 1));
+    }
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -42,6 +89,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             app.clickable_links.clear();
             draw_finish_match_modal(f, app);
         }
+        Screen::Settings => {
+            draw_home(f, app);
+            app.clickable_links.clear();
+            draw_settings_modal(f, app);
+        }
     }
 }
 
@@ -71,8 +123,37 @@ fn draw_home(f: &mut Frame, app: &mut App) {
     f.render_widget(title, top_inner);
 
     if top_inner.height > 0 && top_inner.width > 0 {
+        if app.settings.dropbox.enabled {
+            let status_text = if app.dropbox_sync_disabled_for_test {
+                "Off (--test)"
+            } else {
+                app.sync_status.as_str()
+            };
+            let max_left_w = top_inner.width.saturating_sub(24) / 2;
+            if max_left_w > 2 {
+                let raw_label = format!(" Dropbox: {} ", status_text);
+                let sync_label = truncate_with_ellipsis(&raw_label, max_left_w as usize);
+                let sync_w = (sync_label.chars().count() as u16).min(max_left_w);
+                let sync_rect = Rect::new(top_inner.x, top_inner.y, sync_w, 1);
+                let sync_color = if app.sync_status.starts_with("Error") {
+                    Color::LightRed
+                } else if app.sync_status == "Synced" {
+                    Color::Green
+                } else {
+                    Color::Cyan
+                };
+                let sync_widget = Paragraph::new(Span::styled(
+                    sync_label,
+                    Style::default()
+                        .fg(sync_color)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                f.render_widget(sync_widget, sync_rect);
+            }
+        }
+
         if let Some(latest) = app.is_update_available() {
-            let update_label = format!(" {} ↑ Update ({}) ", APP_VERSION, latest);
+            let update_label = format!(" {} ↑ [U]pdate ({}) ", APP_VERSION, latest);
             let label_w = (update_label.chars().count() as u16).min(top_inner.width);
             if label_w > 0 {
                 let label_x = top_inner.x + top_inner.width.saturating_sub(label_w);
@@ -105,17 +186,31 @@ fn draw_home(f: &mut Frame, app: &mut App) {
         }
     }
 
+    let (matches_area, guide_area) = if !app.show_guide {
+        (chunks[1], None)
+    } else if chunks[1].width >= 96 {
+        let split = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(58), Constraint::Length(28)])
+            .split(chunks[1]);
+        (split[0], Some(split[1]))
+    } else {
+        let split = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(6), Constraint::Length(4)])
+            .split(chunks[1]);
+        (split[0], Some(split[1]))
+    };
+
     if app.matches.is_empty() {
         let empty = Paragraph::new(Line::from(Span::styled(
-            "  No matches yet — [N]ew match",
+            "  No matches yet.",
             Style::default().fg(Color::DarkGray),
         )))
         .block(Block::default().borders(Borders::ALL).title(" Matches "));
-        f.render_widget(empty, chunks[1]);
+        f.render_widget(empty, matches_area);
     } else {
-        if !app.matches.windows(2).all(|w| w[0].date >= w[1].date) {
-            app.matches.sort_by(|a, b| b.date.cmp(&a.date));
-        }
+        app.ensure_matches_sorted_preserving_selection();
         let max_fa_w = app
             .matches
             .iter()
@@ -172,18 +267,19 @@ fn draw_home(f: &mut Frame, app: &mut App) {
             })
             .collect();
 
+        let col_spacing = if matches_area.width < 90 { 1 } else { 2 };
         let col_widths = [
-            Constraint::Length(12),
-            Constraint::Percentage(44),
-            Constraint::Percentage(22),
-            Constraint::Percentage(22),
+            Constraint::Length(11),
+            Constraint::Fill(2),
+            Constraint::Fill(1),
+            Constraint::Length(9),
         ];
         let table_block = Block::default().borders(Borders::ALL).title(" Matches ");
-        let table_inner = table_block.inner(chunks[1]);
+        let table_inner = table_block.inner(matches_area);
 
         let match_header = format!("{}Match", " ".repeat(max_fa_w.saturating_sub(1)));
         let table = Table::new(rows, col_widths)
-            .column_spacing(2)
+            .column_spacing(col_spacing)
             .header(
                 Row::new(vec![
                     "Date".to_string(),
@@ -201,12 +297,12 @@ fn draw_home(f: &mut Frame, app: &mut App) {
 
         let mut table_state = TableState::default();
         table_state.select(Some(app.selected_match_idx));
-        f.render_stateful_widget(table, chunks[1], &mut table_state);
+        f.render_stateful_widget(table, matches_area, &mut table_state);
 
         // Register clickable BoxRec fighter name regions in the Match column
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .spacing(2)
+            .spacing(col_spacing)
             .constraints(col_widths)
             .split(table_inner);
         let first_idx = table_state.offset();
@@ -255,6 +351,10 @@ fn draw_home(f: &mut Frame, app: &mut App) {
         }
     }
 
+    if let Some(g_area) = guide_area {
+        draw_zx_spectrum_guide(f, g_area);
+    }
+
     if let Some(confirm_id) = app.confirm_delete_id {
         let target_name = app
             .matches
@@ -274,23 +374,148 @@ fn draw_home(f: &mut Frame, app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         );
         f.render_widget(confirm_bar, chunks[2]);
-    } else {
-        let btn = Paragraph::new(
-            " [N]ew  [O]pen  [D]elete   │   [B]oxRec   │   [Q]uit ",
-        )
-        .alignment(Alignment::Center)
-        .style(
+    } else if app.is_alert_active() && !app.status_message.is_empty() {
+        let is_err = app.status_message.contains("Warning")
+            || app.status_message.contains("error")
+            || app.status_message.contains("Error")
+            || app.status_message.contains("failed")
+            || app.status_message.contains("Failed");
+        let toast_style = if is_err {
+            Style::default()
+                .fg(Color::White)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD)
+        } else {
             Style::default()
                 .fg(Color::Black)
-                .bg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        );
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        };
+        let toast = Paragraph::new(format!(" {} ", app.status_message))
+            .alignment(Alignment::Center)
+            .style(toast_style);
+        f.render_widget(toast, chunks[2]);
+    } else {
+        let bar_text = if app.matches.is_empty() {
+            " [N]ew   │   [S]ettings  [?]   │   [Q]uit "
+        } else {
+            " [N]ew  [O]pen  [D]elete   │   [B]oxRec  [S]ettings  [?]   │   [Q]uit "
+        };
+        let btn = Paragraph::new(bar_text)
+            .alignment(Alignment::Center)
+            .style(
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            );
         f.render_widget(btn, chunks[2]);
     }
 }
 
+fn draw_zx_spectrum_guide(f: &mut Frame, area: Rect) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .style(Style::default().bg(Color::Black).fg(Color::White));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let stripe_spans = vec![
+        Span::styled("██", Style::default().fg(Color::LightRed)),
+        Span::styled("██", Style::default().fg(Color::Yellow)),
+        Span::styled("██", Style::default().fg(Color::Green)),
+        Span::styled("██", Style::default().fg(Color::Cyan)),
+    ];
+
+    if inner.height >= 10 {
+        let mut header_spans = stripe_spans;
+        header_spans.push(Span::styled(
+            " QUICK GUIDE",
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+        let lines = vec![
+            Line::from(header_spans),
+            Line::from(""),
+            Line::from(Span::styled(
+                "1. [N]ew fight",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "   Enter names & date.",
+                Style::default().fg(Color::Gray),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "2. Score each round",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "   Both start at 10.",
+                Style::default().fg(Color::Gray),
+            )),
+            Line::from(vec![
+                Span::styled("   [1]/[2]", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                Span::styled("  -1 pt", Style::default().fg(Color::Gray)),
+            ]),
+            Line::from(vec![
+                Span::styled("   [W]/[E]", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                Span::styled("  +1 pt", Style::default().fg(Color::Gray)),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled(
+                "3. Lock & finish",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(vec![
+                Span::styled("   [Enter]", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                Span::styled("  lock round", Style::default().fg(Color::Gray)),
+            ]),
+            Line::from(vec![
+                Span::styled("   [F]", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                Span::styled("      KO / TKO", Style::default().fg(Color::Gray)),
+            ]),
+            Line::from(vec![
+                Span::styled("   [U]", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+                Span::styled("      undo", Style::default().fg(Color::Gray)),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled(
+                "[?] or [Esc] to hide",
+                Style::default().fg(Color::Cyan),
+            )),
+        ];
+        f.render_widget(Paragraph::new(lines), inner);
+    } else {
+        let mut line1 = stripe_spans;
+        line1.push(Span::styled(
+            " QUICK GUIDE   ",
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+        line1.push(Span::styled(
+            "[?] / [Esc] Hide",
+            Style::default().fg(Color::Cyan),
+        ));
+        let line2 = Line::from(Span::styled(
+            "[N]ew → [1]/[2] -1 pt, [W]/[E] +1 pt → [Enter] Lock · [F]inish · [U]ndo",
+            Style::default().fg(Color::Gray),
+        ));
+        f.render_widget(Paragraph::new(vec![Line::from(line1), line2]), inner);
+    }
+}
+
 fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
-    let area = centered_modal(64, 21, f.area());
+    let area = centered_modal(64, 18, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -307,7 +532,7 @@ fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
             Constraint::Length(3),
             Constraint::Length(3),
             Constraint::Length(3),
-            Constraint::Length(3),
+            Constraint::Length(1),
             Constraint::Min(1),
         ])
         .split(area);
@@ -322,7 +547,9 @@ fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
         }
     };
 
-    let fa = Paragraph::new(app.input_fighter_a.as_str()).block(
+    let (fa_vis, fa_cur) =
+        visible_input_window(&app.input_fighter_a, inner[0].width.saturating_sub(2));
+    let fa = Paragraph::new(fa_vis).block(
         Block::default()
             .borders(Borders::ALL)
             .title(" Fighter 1 (Red Corner) ")
@@ -330,7 +557,9 @@ fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
     );
     f.render_widget(fa, inner[0]);
 
-    let fb = Paragraph::new(app.input_fighter_b.as_str()).block(
+    let (fb_vis, fb_cur) =
+        visible_input_window(&app.input_fighter_b, inner[1].width.saturating_sub(2));
+    let fb = Paragraph::new(fb_vis).block(
         Block::default()
             .borders(Borders::ALL)
             .title(" Fighter 2 (Blue Corner) ")
@@ -338,7 +567,11 @@ fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
     );
     f.render_widget(fb, inner[1]);
 
-    let dt = Paragraph::new(app.input_date.as_str()).block(
+    let date_text = format!(
+        "◄  {}  ►   [←/→] Day  [T]oday",
+        app.input_date.format("%a, %Y %b %d")
+    );
+    let dt = Paragraph::new(date_text).block(
         Block::default()
             .borders(Borders::ALL)
             .title(" Date ")
@@ -354,23 +587,36 @@ fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
     );
     f.render_widget(rds, inner[3]);
 
-    let preview = Paragraph::new(Line::from(vec![Span::styled(
-        app.preview_title(),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )]))
-    .block(Block::default().borders(Borders::ALL).title(" Match "));
-    f.render_widget(preview, inner[4]);
+    match app.form_field {
+        FormField::FighterA => set_input_cursor_at(f, inner[0], fa_cur),
+        FormField::FighterB => set_input_cursor_at(f, inner[1], fb_cur),
+        FormField::Date | FormField::Rounds => {}
+    }
 
-    let help = Paragraph::new("[Tab/↑/↓] Field   [Enter] Start   [Esc] Cancel")
+    if let Some(ref err) = app.modal_error {
+        let err_line = Paragraph::new(err.as_str())
+            .alignment(Alignment::Center)
+            .style(
+                Style::default()
+                    .fg(Color::LightRed)
+                    .add_modifier(Modifier::BOLD),
+            );
+        f.render_widget(err_line, inner[4]);
+    }
+
+    let help_text = if app.form_field == FormField::Date {
+        "[←/→] Day  [[/]] Month  [-/+] Year  [T]oday  [Enter] Start"
+    } else {
+        "[Tab/↑/↓] Field   [Enter] Next/Start   [Esc] Cancel"
+    };
+    let help = Paragraph::new(help_text)
         .alignment(Alignment::Center)
         .style(Style::default().fg(Color::Green));
     f.render_widget(help, inner[5]);
 }
 
 fn draw_boxrec_modal(f: &mut Frame, app: &mut App) {
-    let area = centered_modal(56, 12, f.area());
+    let area = centered_modal(60, 13, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -385,6 +631,7 @@ fn draw_boxrec_modal(f: &mut Frame, app: &mut App) {
         .constraints([
             Constraint::Length(3),
             Constraint::Length(3),
+            Constraint::Length(1),
             Constraint::Min(1),
         ])
         .split(area);
@@ -404,7 +651,9 @@ fn draw_boxrec_modal(f: &mut Frame, app: &mut App) {
         Style::default().fg(Color::White)
     };
 
-    let fa_boxrec = Paragraph::new(app.input_boxrec_a.as_str()).block(
+    let (ba_vis, ba_cur) =
+        visible_input_window(&app.input_boxrec_a, inner[0].width.saturating_sub(2));
+    let fa_boxrec = Paragraph::new(ba_vis).block(
         Block::default()
             .borders(Borders::ALL)
             .title(format!(" {} ", app.boxrec_fighter_a_name))
@@ -412,7 +661,9 @@ fn draw_boxrec_modal(f: &mut Frame, app: &mut App) {
     );
     f.render_widget(fa_boxrec, inner[0]);
 
-    let fb_boxrec = Paragraph::new(app.input_boxrec_b.as_str()).block(
+    let (bb_vis, bb_cur) =
+        visible_input_window(&app.input_boxrec_b, inner[1].width.saturating_sub(2));
+    let fb_boxrec = Paragraph::new(bb_vis).block(
         Block::default()
             .borders(Borders::ALL)
             .title(format!(" {} ", app.boxrec_fighter_b_name))
@@ -420,14 +671,31 @@ fn draw_boxrec_modal(f: &mut Frame, app: &mut App) {
     );
     f.render_widget(fb_boxrec, inner[1]);
 
-    let help = Paragraph::new("[Tab/↑/↓] Switch   [Enter] Save   [Esc] Cancel")
+    match app.boxrec_side {
+        FighterSide::FighterA => set_input_cursor_at(f, inner[0], ba_cur),
+        FighterSide::FighterB => set_input_cursor_at(f, inner[1], bb_cur),
+    }
+
+    if let Some(ref msg) = app.modal_error {
+        let color = if msg.starts_with("Opened ") {
+            Color::Cyan
+        } else {
+            Color::LightRed
+        };
+        let notice = Paragraph::new(msg.as_str())
+            .alignment(Alignment::Center)
+            .style(Style::default().fg(color).add_modifier(Modifier::BOLD));
+        f.render_widget(notice, inner[2]);
+    }
+
+    let help = Paragraph::new("[Tab/↑/↓] Switch  [O]pen  [Enter] Save  [Esc] Cancel")
         .alignment(Alignment::Center)
         .style(Style::default().fg(Color::Green));
-    f.render_widget(help, inner[2]);
+    f.render_widget(help, inner[3]);
 }
 
 fn draw_finish_match_modal(f: &mut Frame, app: &mut App) {
-    let area = centered_modal(72, 18, f.area());
+    let area = centered_modal(64, 18, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -459,14 +727,11 @@ fn draw_finish_match_modal(f: &mut Frame, app: &mut App) {
         }
     };
 
-    let method_text = format!(
-        "◄  {}  ►   |  [T]KO  [K]O  [R]TD  [Q] DQ  [D]ec/TD",
-        app.finish_method.description()
-    );
+    let method_text = format!("◄  {}  ►", app.finish_method.description());
     let method_box = Paragraph::new(method_text).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" Method [←/→] ")
+            .title(" Method ")
             .border_style(field_style(FinishField::Method)),
     );
     f.render_widget(method_box, inner[0]);
@@ -476,26 +741,23 @@ fn draw_finish_match_modal(f: &mut Frame, app: &mut App) {
         Some(FighterSide::FighterB) => format!("{} (Blue)", app.finish_fighter_b_name),
         None => "Draw".to_string(),
     };
-    let winner_text = format!(
-        "◄  {}  ►   |  [1] {}  [2] {}  [0] Draw",
-        winner_name, app.finish_fighter_a_name, app.finish_fighter_b_name
-    );
+    let winner_text = format!("◄  {}  ►", winner_name);
     let winner_box = Paragraph::new(winner_text).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" Winner [←/→] ")
+            .title(" Winner ")
             .border_style(field_style(FinishField::Winner)),
     );
     f.render_widget(winner_box, inner[1]);
 
     let round_text = format!(
-        "◄  Round {} of {}  ►   |  [-/+] Round",
+        "◄  Round {} of {}  ►",
         app.finish_round, app.finish_max_rounds
     );
     let round_box = Paragraph::new(round_text).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" Round [←/→] ")
+            .title(" Round ")
             .border_style(field_style(FinishField::Round)),
     );
     f.render_widget(round_box, inner[2]);
@@ -513,10 +775,239 @@ fn draw_finish_match_modal(f: &mut Frame, app: &mut App) {
     .block(Block::default().borders(Borders::ALL).title(" Result "));
     f.render_widget(preview, inner[3]);
 
-    let help = Paragraph::new("[Enter] Confirm   [Tab/↑/↓] Field   [Esc] Cancel")
+    let help = Paragraph::new("[↑/↓] Field   [←/→] Change   [Enter] Confirm   [Esc] Cancel")
         .alignment(Alignment::Center)
         .style(Style::default().fg(Color::Green).add_modifier(Modifier::BOLD));
     f.render_widget(help, inner[4]);
+}
+
+fn draw_settings_modal(f: &mut Frame, app: &mut App) {
+    let area = centered_modal(70, 22, f.area());
+    f.render_widget(Clear, area);
+
+    let block = Block::default()
+        .title(" Settings ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .style(Style::default().bg(Color::Black).fg(Color::White));
+    f.render_widget(block, area);
+
+    let inner = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(2)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(area);
+
+    let field_style = |field: SettingsField| {
+        if app.settings_field == field {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        }
+    };
+
+    let sync_toggle_text = if app.input_dropbox_enabled {
+        "◄  Enabled  ►    [←/→]"
+    } else {
+        "◄  Disabled  ►   [←/→]"
+    };
+    let toggle_box = Paragraph::new(sync_toggle_text).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Dropbox Sync ")
+            .border_style(field_style(SettingsField::DropboxEnabled)),
+    );
+    f.render_widget(toggle_box, inner[0]);
+
+    let (key_vis, key_cur) =
+        visible_input_window(&app.input_dropbox_app_key, inner[1].width.saturating_sub(2));
+    let app_key_box = Paragraph::new(key_vis).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Dropbox App Key ")
+            .border_style(field_style(SettingsField::AppKey)),
+    );
+    f.render_widget(app_key_box, inner[1]);
+
+    let token_inner_w = inner[2].width.saturating_sub(2);
+    let (token_span, token_cur) = if !app.input_dropbox_token.is_empty() {
+        let (vis, cur) = visible_input_window(&app.input_dropbox_token, token_inner_w);
+        (Span::raw(vis.to_string()), cur)
+    } else if app.pkce_session.is_some() {
+        (
+            Span::styled(
+                "Paste authorization code from browser...",
+                Style::default().fg(Color::DarkGray),
+            ),
+            0,
+        )
+    } else if app.settings.dropbox.refresh_token.is_some() {
+        (
+            Span::styled(
+                "•••••••• (OAuth2 Refresh Token saved)",
+                Style::default().fg(Color::DarkGray),
+            ),
+            0,
+        )
+    } else if app.settings.dropbox.access_token.is_some() {
+        (
+            Span::styled(
+                "•••••••• (Access Token saved)",
+                Style::default().fg(Color::DarkGray),
+            ),
+            0,
+        )
+    } else {
+        (Span::raw(""), 0)
+    };
+    let token_title = if app.pkce_session.is_some() {
+        " Authorization Code (paste from Dropbox) "
+    } else {
+        " Auth Code / Access Token "
+    };
+    let token_box = Paragraph::new(Line::from(token_span)).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(token_title)
+            .border_style(field_style(SettingsField::AuthCodeOrToken)),
+    );
+    f.render_widget(token_box, inner[2]);
+
+    let (path_vis, path_cur) = visible_input_window(
+        &app.input_dropbox_remote_path,
+        inner[3].width.saturating_sub(2),
+    );
+    let path_box = Paragraph::new(path_vis).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Remote Path ")
+            .border_style(field_style(SettingsField::RemotePath)),
+    );
+    f.render_widget(path_box, inner[3]);
+
+    match app.settings_field {
+        SettingsField::AppKey => set_input_cursor_at(f, inner[1], key_cur),
+        SettingsField::AuthCodeOrToken => set_input_cursor_at(f, inner[2], token_cur),
+        SettingsField::RemotePath => set_input_cursor_at(f, inner[3], path_cur),
+        SettingsField::DropboxEnabled | SettingsField::Actions => {}
+    }
+
+    let action_btn_style = |action: SettingsAction| {
+        if app.settings_field == SettingsField::Actions && app.settings_action == action {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::UNDERLINED)
+        }
+    };
+    let auth_label = "[ Authorize ]";
+    let sync_label = "[ Sync Now ]";
+    let clear_label = "[ Clear Token ]";
+    let gap = "   ";
+
+    let actions_block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Actions [←/→] ")
+        .border_style(field_style(SettingsField::Actions));
+    let actions_inner = actions_block.inner(inner[4]);
+    let actions_box = Paragraph::new(Line::from(vec![
+        Span::styled(auth_label, action_btn_style(SettingsAction::Authorize)),
+        Span::raw(gap),
+        Span::styled(sync_label, action_btn_style(SettingsAction::SyncNow)),
+        Span::raw(gap),
+        Span::styled(clear_label, action_btn_style(SettingsAction::ClearToken)),
+    ]))
+    .block(actions_block);
+    f.render_widget(actions_box, inner[4]);
+
+    if actions_inner.height > 0 {
+        let gap_w = gap.chars().count() as u16;
+        let auth_w = auth_label.chars().count() as u16;
+        if auth_w > 0 && actions_inner.width > 0 {
+            app.clickable_links.push((
+                actions_inner.x,
+                actions_inner.y,
+                auth_w.min(actions_inner.width),
+                "dropbox://oauth".to_string(),
+            ));
+        }
+        let sync_offset = auth_w + gap_w;
+        let sync_w = sync_label.chars().count() as u16;
+        if sync_offset < actions_inner.width {
+            app.clickable_links.push((
+                actions_inner.x + sync_offset,
+                actions_inner.y,
+                sync_w.min(actions_inner.width - sync_offset),
+                "dropbox://sync".to_string(),
+            ));
+        }
+        let clear_offset = sync_offset + sync_w + gap_w;
+        let clear_w = clear_label.chars().count() as u16;
+        if clear_offset < actions_inner.width {
+            app.clickable_links.push((
+                actions_inner.x + clear_offset,
+                actions_inner.y,
+                clear_w.min(actions_inner.width - clear_offset),
+                "dropbox://clear".to_string(),
+            ));
+        }
+    }
+
+    let status_max_w = inner[5].width as usize;
+    if let Some(ref msg) = app.modal_error {
+        let is_info = msg.starts_with("Browser opened") || msg.contains("cleared");
+        let color = if is_info {
+            Color::Cyan
+        } else {
+            Color::LightRed
+        };
+        let clipped = truncate_with_ellipsis(msg, status_max_w);
+        let notice = Paragraph::new(clipped)
+            .alignment(Alignment::Center)
+            .style(Style::default().fg(color).add_modifier(Modifier::BOLD));
+        f.render_widget(notice, inner[5]);
+    } else {
+        let status_color = if app.sync_status.starts_with("Error") {
+            Color::LightRed
+        } else if app.sync_status == "Synced" {
+            Color::Green
+        } else {
+            Color::Cyan
+        };
+        let prefix = "Dropbox: ";
+        let value_max = status_max_w.saturating_sub(prefix.chars().count());
+        let clipped_status = truncate_with_ellipsis(&app.sync_status, value_max);
+        let status_line = Paragraph::new(Line::from(vec![
+            Span::styled(prefix, Style::default().fg(Color::Gray)),
+            Span::styled(
+                clipped_status,
+                Style::default()
+                    .fg(status_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .alignment(Alignment::Center);
+        f.render_widget(status_line, inner[5]);
+    }
+
+    let help = Paragraph::new("[Tab/↑/↓] Field  [←/→] Select  [Enter] Save/Run  [Esc] Cancel")
+        .alignment(Alignment::Center)
+        .style(Style::default().fg(Color::Green).add_modifier(Modifier::BOLD));
+    f.render_widget(help, inner[6]);
 }
 
 fn draw_scoring(f: &mut Frame, app: &mut App) {
@@ -524,17 +1015,47 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
         return;
     };
 
-    let root = Layout::default()
-        .direction(Direction::Vertical)
-        .margin(1)
-        .constraints([
-            Constraint::Length(3), // Match Header
-            Constraint::Length(4), // Timer Banner
-            Constraint::Min(10),   // Fighter Cards + Scorecard Table
-            Constraint::Length(1), // Action Bar
-            Constraint::Length(1), // Status & Controls Bar
-        ])
-        .split(f.area());
+    let is_active = m.active_round.is_some();
+    let show_timer = is_active && m.outcome.is_none();
+    let (header_area, timer_area, main_area, action_area, footer_area) =
+        if show_timer {
+            let root = Layout::default()
+                .direction(Direction::Vertical)
+                .margin(1)
+                .constraints([
+                    Constraint::Length(3), // Match Header
+                    Constraint::Length(3), // Timer Banner (single text row, no blank row above)
+                    Constraint::Min(10),   // Fighter Cards + Scorecard Table
+                    Constraint::Length(1), // Action Bar
+                    Constraint::Length(1), // Status & Controls Bar
+                ])
+                .split(f.area());
+            (root[0], Some(root[1]), root[2], Some(root[3]), root[4])
+        } else if is_active {
+            // Re-opened Walkout on an already-completed fight: omit dead Timer bar
+            let root = Layout::default()
+                .direction(Direction::Vertical)
+                .margin(1)
+                .constraints([
+                    Constraint::Length(3), // Match Header
+                    Constraint::Min(12),   // Fighter Cards + Scorecard Table
+                    Constraint::Length(1), // Action Bar
+                    Constraint::Length(1), // Status & Controls Bar
+                ])
+                .split(f.area());
+            (root[0], None, root[1], Some(root[2]), root[3])
+        } else {
+            let root = Layout::default()
+                .direction(Direction::Vertical)
+                .margin(1)
+                .constraints([
+                    Constraint::Length(3), // Match Header
+                    Constraint::Min(12),   // Fighter Cards + Scorecard Table
+                    Constraint::Length(1), // Status & Controls Bar
+                ])
+                .split(f.area());
+            (root[0], None, root[1], None, root[2])
+        };
 
     // 1. Header
     let is_walkout_stage = m
@@ -547,7 +1068,7 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
         (format!("🏆 {}", summary), Color::Green)
     } else {
         match &m.active_round {
-            Some(active) if active.is_walkout() => ("🎵 WALKOUT".to_string(), Color::Magenta),
+            Some(active) if active.is_walkout() => ("WALKOUT".to_string(), Color::Magenta),
             Some(active) => (
                 format!("ROUND {} / {}", active.round_number, m.scheduled_rounds),
                 Color::Blue,
@@ -560,8 +1081,7 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
         Span::styled(
             format!(" {} ", m.title()),
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
+                .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("   "),
@@ -577,11 +1097,12 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         ),
     ]))
+    .alignment(Alignment::Center)
     .block(Block::default().borders(Borders::ALL));
-    f.render_widget(header, root[0]);
+    f.render_widget(header, header_area);
 
-    // 2. Timer Banner
-    if let Some(ref timer) = app.timer {
+    // 2. Timer Banner (only rendered for active fights)
+    if let (Some(t_area), Some(ref timer)) = (timer_area, &app.timer) {
         let total_dur = match timer.phase {
             TimerPhase::InRound { .. } | TimerPhase::Ready { .. } => {
                 timer.round_duration.as_secs_f64()
@@ -617,9 +1138,7 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
             .as_ref()
             .map(|p| p.message())
             .unwrap_or_else(|| {
-                if let Some(summary) = m.outcome_summary() {
-                    summary
-                } else if is_walkout_stage {
+                if is_walkout_stage {
                     "Walkout".to_string()
                 } else {
                     String::new()
@@ -643,10 +1162,10 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
             )
         };
 
-        let timer_title = if m.active_round.is_some() {
-            " Timer — [P]ause  [T] Next Phase "
+        let timer_title = if timer.paused {
+            " Timer  [P] Resume  [T] Skip "
         } else {
-            " Timer "
+            " Timer  [P]ause  [T] Skip "
         };
         let gauge = Gauge::default()
             .block(Block::default().borders(Borders::ALL).title(timer_title))
@@ -658,14 +1177,14 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
             )
             .ratio(ratio)
             .label(label);
-        f.render_widget(gauge, root[1]);
+        f.render_widget(gauge, t_area);
     }
 
     // 3. Main Area: Fighter Score Cards + Scorecard Table
     let main_split = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(68), Constraint::Percentage(32)])
-        .split(root[2]);
+        .constraints([Constraint::Min(44), Constraint::Length(32)])
+        .split(main_area);
 
     let cards_split = Layout::default()
         .direction(Direction::Horizontal)
@@ -682,7 +1201,6 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
     let fb_name = m.fighter_b.clone();
     let fa_boxrec = m.fighter_a_boxrec_id.clone();
     let fb_boxrec = m.fighter_b_boxrec_id.clone();
-    let is_active = m.active_round.is_some();
 
     let (fa_badge, fa_badge_fg, fa_badge_bg, fa_caption, fb_badge, fb_badge_fg, fb_badge_bg, fb_caption) =
         if is_active {
@@ -763,7 +1281,7 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
         is_active,
         &fa_caption,
         Color::LightRed,
-        "[-1] 1 / ← / A   [+1] ! / W",
+        "[1] -1   [W] +1",
         &mut app.clickable_links,
     );
 
@@ -778,92 +1296,102 @@ fn draw_scoring(f: &mut Frame, app: &mut App) {
         is_active,
         &fb_caption,
         Color::LightBlue,
-        "[-1] 2 / → / D   [+1] @ / E",
+        "[2] -1   [E] +1",
         &mut app.clickable_links,
     );
 
+    let scroll = app.scorecard_scroll;
     if let Some(ref m_ref) = app.current_match {
-        draw_scorecard_table(f, main_split[1], m_ref, &mut app.clickable_links);
+        draw_scorecard_table(f, main_split[1], m_ref, scroll, &mut app.clickable_links);
     }
 
     let Some(ref m) = app.current_match else {
         return;
     };
 
-    // 4. Bottom Action Bar
-    match &m.active_round {
-        Some(active) => {
-            let action_split = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(54),
-                    Constraint::Length(1),
-                    Constraint::Percentage(45),
-                ])
-                .split(root[3]);
+    // 4. Bottom Action Bar (active fights only — spans full inner width with no right gap)
+    if let (Some(act_area), Some(active)) = (action_area, &m.active_round) {
+        let action_split = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Fill(3),
+                Constraint::Length(1),
+                Constraint::Fill(2),
+            ])
+            .split(act_area);
 
-            let (lock_text, lock_style) = if active.is_walkout() {
-                (
-                    format!(
-                        " [Enter] Lock Walkout ({}-{}) ",
-                        active.fighter_a_score, active.fighter_b_score
-                    ),
-                    Style::default()
-                        .fg(Color::White)
-                        .bg(Color::Magenta)
-                        .add_modifier(Modifier::BOLD),
+        let (lock_text, lock_style) = if active.is_walkout() {
+            let label = if m.locked_rounds.is_empty() && m.outcome.is_none() {
+                format!(
+                    " [Enter] Start Round 1 (Walkout {}-{}) ",
+                    active.fighter_a_score, active.fighter_b_score
                 )
             } else {
-                (
-                    format!(
-                        " [Enter] Lock Round {} ({}-{}) ",
-                        active.round_number, active.fighter_a_score, active.fighter_b_score
-                    ),
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
+                format!(
+                    " [Enter] Lock Walkout ({}-{}) ",
+                    active.fighter_a_score, active.fighter_b_score
                 )
             };
+            (
+                label,
+                Style::default()
+                    .fg(Color::White)
+                    .bg(Color::Magenta)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            (
+                format!(
+                    " [Enter] Lock Round {} ({}-{}) ",
+                    active.round_number, active.fighter_a_score, active.fighter_b_score
+                ),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            )
+        };
 
-            let lock_btn = Paragraph::new(lock_text)
-                .alignment(Alignment::Center)
-                .style(lock_style);
-            f.render_widget(lock_btn, action_split[0]);
+        let lock_btn = Paragraph::new(lock_text)
+            .alignment(Alignment::Center)
+            .style(lock_style);
+        f.render_widget(lock_btn, action_split[0]);
 
-            let stop_btn = Paragraph::new(" [F]inish Fight ([K]O / [R]TD) ")
-                .alignment(Alignment::Center)
-                .style(
-                    Style::default()
-                        .fg(Color::White)
-                        .bg(Color::Red)
-                        .add_modifier(Modifier::BOLD),
-                );
-            f.render_widget(stop_btn, action_split[2]);
-        }
-        None => {
-            let summary = m
-                .outcome_summary()
-                .unwrap_or_else(|| "COMPLETE".to_string());
-            let done_btn = Paragraph::new(format!(" ✅ {} ", summary))
-                .alignment(Alignment::Center)
-                .style(
-                    Style::default()
-                        .fg(Color::White)
-                        .bg(Color::DarkGray)
-                        .add_modifier(Modifier::BOLD),
-                );
-            f.render_widget(done_btn, root[3]);
-        }
+        let stop_btn = Paragraph::new(" [F]inish Fight ")
+            .alignment(Alignment::Center)
+            .style(
+                Style::default()
+                    .fg(Color::White)
+                    .bg(Color::Red)
+                    .add_modifier(Modifier::BOLD),
+            );
+        f.render_widget(stop_btn, action_split[2]);
     }
 
-    // 5. Status & Help Footer
-    let footer = Paragraph::new(format!(
-        " {}  |  [0] Walkout  [B]oxRec  [U]ndo  [Esc] Matches",
-        app.status_message
-    ))
-    .style(Style::default().fg(Color::Gray));
-    f.render_widget(footer, root[4]);
+    // 5. Status & Help Footer (contextual & right-aligned so shortcuts never clip)
+    let is_initial_walkout = is_walkout_stage && m.locked_rounds.is_empty() && m.outcome.is_none();
+    let shortcuts = if is_initial_walkout {
+        "[B]oxRec  [Esc] Matches"
+    } else if is_active {
+        "[0] Walkout  [B]oxRec  [U]ndo  [Esc] Matches"
+    } else {
+        "[F]inish  [0] Walkout  [B]oxRec  [U]ndo  [Esc] Matches"
+    };
+    let shortcuts_w = (shortcuts.chars().count() as u16 + 1).min(footer_area.width);
+    let footer_split = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(0), Constraint::Length(shortcuts_w)])
+        .split(footer_area);
+
+    if !app.status_message.is_empty() && footer_split[0].width > 1 {
+        let status = Paragraph::new(format!(" {}", app.status_message))
+            .style(Style::default().fg(Color::Gray));
+        f.render_widget(status, footer_split[0]);
+    }
+    let help = Paragraph::new(shortcuts)
+        .alignment(Alignment::Right)
+        .style(Style::default().fg(Color::Gray));
+    f.render_widget(help, footer_split[1]);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -911,12 +1439,7 @@ fn draw_fighter_card(
         }
     }
 
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(5), Constraint::Length(1)])
-        .split(inner);
-
-    let big_score = Paragraph::new(vec![
+    let mut lines = vec![
         Line::from(""),
         Line::from(Span::styled(
             badge_text,
@@ -930,24 +1453,23 @@ fn draw_fighter_card(
             points_caption,
             Style::default().fg(Color::White),
         )),
-    ])
-    .alignment(Alignment::Center);
-    f.render_widget(big_score, rows[0]);
-
+    ];
     if is_active {
-        let instructions = Paragraph::new(Line::from(Span::styled(
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
             hint,
             Style::default().fg(Color::Gray),
-        )))
-        .alignment(Alignment::Center);
-        f.render_widget(instructions, rows[1]);
+        )));
     }
+    let body = Paragraph::new(lines).alignment(Alignment::Center);
+    f.render_widget(body, inner);
 }
 
 fn draw_scorecard_table(
     f: &mut Frame,
     area: Rect,
     m: &boxing_core::BoxingMatch,
+    scorecard_scroll: Option<usize>,
     clickable_links: &mut Vec<(u16, u16, u16, String)>,
 ) {
     let mut rows: Vec<Row> = Vec::new();
@@ -957,7 +1479,7 @@ fn draw_scorecard_table(
         Some(w) => {
             rows.push(
                 Row::new(vec![
-                    "🎵 Walkout".to_string(),
+                    "Walkout".to_string(),
                     format!("{}", w.fighter_a_score),
                     format!("{}", w.fighter_b_score),
                 ])
@@ -981,7 +1503,7 @@ fn draw_scorecard_table(
                 })
                 .unwrap_or_else(|| ("—".to_string(), "—".to_string()));
             rows.push(
-                Row::new(vec!["🎵 Walkout".to_string(), wa, wb]).style(
+                Row::new(vec!["Walkout".to_string(), wa, wb]).style(
                     Style::default()
                         .fg(Color::Magenta)
                         .add_modifier(Modifier::ITALIC),
@@ -1054,7 +1576,7 @@ fn draw_scorecard_table(
             ),
         };
         rows.push(
-            Row::new(vec!["🛑 Result".to_string(), col_a, col_b]).style(
+            Row::new(vec!["Result".to_string(), col_a, col_b]).style(
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
@@ -1079,19 +1601,24 @@ fn draw_scorecard_table(
 
     let row_count = rows.len();
     let col_widths = [
-        Constraint::Percentage(36),
-        Constraint::Percentage(32),
-        Constraint::Percentage(32),
+        Constraint::Length(9),
+        Constraint::Min(9),
+        Constraint::Min(9),
     ];
-    let table_block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Scorecard ");
+    let inner_rows_visible = area.height.saturating_sub(3) as usize;
+    let table_title = if row_count > inner_rows_visible || scorecard_scroll.is_some() {
+        " Scorecard [↑/↓] "
+    } else {
+        " Scorecard "
+    };
+    let table_block = Block::default().borders(Borders::ALL).title(table_title);
     let table_inner = table_block.inner(area);
     let fa_last = fighter_last_name(&m.fighter_a);
     let fb_last = fighter_last_name(&m.fighter_b);
     let link_mod = Style::default().add_modifier(Modifier::UNDERLINED);
 
     let table = Table::new(rows, col_widths)
+        .column_spacing(1)
         .header(
             Row::new(vec![
                 Span::raw("Round"),
@@ -1114,10 +1641,13 @@ fn draw_scorecard_table(
         )
         .block(table_block);
 
-    // Keep the bottom of the scorecard (latest rounds, Result, and TOTAL) visible on small terminals
+    // Pin to bottom (latest rounds, Result, TOTAL) unless the user scrolled up via keyboard
     let mut table_state = TableState::default();
     if row_count > 0 {
-        table_state.select(Some(row_count - 1));
+        let selected = scorecard_scroll
+            .unwrap_or(row_count - 1)
+            .min(row_count - 1);
+        table_state.select(Some(selected));
     }
     f.render_stateful_widget(table, area, &mut table_state);
 
@@ -1249,7 +1779,7 @@ mod tests {
         assert!(full_screen.contains(" 10 - 9  "));
         assert!(full_screen.contains("  0 - 0  "));
         assert!(!full_screen.contains("Dubois 10 - 9 Wardley"));
-        assert!(full_screen.contains("[N]ew  [O]pen  [D]elete   │   [B]oxRec   │   [Q]uit"));
+        assert!(full_screen.contains("[N]ew  [O]pen  [D]elete   │   [B]oxRec  [S]ettings  [?]   │   [Q]uit"));
         assert!(!full_screen.contains("[F]inish"));
         assert!(!full_screen.contains("[Enter] Open"));
         assert!(!full_screen.contains("FINAL:"));
@@ -1275,11 +1805,45 @@ mod tests {
             upd_lines.push(row);
         }
         let upd_screen = upd_lines.join("\n");
-        assert!(upd_screen.contains("↑ Update (v99.0.0)"));
+        assert!(upd_screen.contains("↑ [U]pdate (v99.0.0)"));
         assert!(app
             .clickable_links
             .iter()
             .any(|(_, _, _, url)| url == RELEASES_URL));
+
+        // Verify transient error toast displays on Home when an alert is active
+        app.status_message = "Dropbox sync error: offline".to_string();
+        app.alert_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buf_toast = terminal.backend().buffer();
+        let toast_screen: String = (0..buf_toast.area.height)
+            .map(|y| {
+                (0..buf_toast.area.width)
+                    .map(|x| buf_toast[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(toast_screen.contains("Dropbox sync error: offline"));
+
+        // Verify empty-state contextual hiding (hides [O]pen, [D]elete, [B]oxRec)
+        app.matches.clear();
+        app.alert_until = None;
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buf_empty = terminal.backend().buffer();
+        let empty_screen: String = (0..buf_empty.area.height)
+            .map(|y| {
+                (0..buf_empty.area.width)
+                    .map(|x| buf_empty[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(empty_screen.contains("No matches yet."));
+        assert!(empty_screen.contains("[N]ew   │   [S]ettings  [?]   │   [Q]uit"));
+        assert!(!empty_screen.contains("[O]pen"));
+        assert!(!empty_screen.contains("[D]elete"));
+        assert!(!empty_screen.contains("[B]oxRec"));
     }
 
     #[test]
@@ -1328,8 +1892,12 @@ mod tests {
         // Issue #11: verbose header score removed
         assert!(!full_screen.contains("Score: Daniel Dubois"));
         // Issue #12: round scoring shortcuts hidden on completed fight
-        assert!(!full_screen.contains("[-1] 1 / ← / A"));
-        assert!(!full_screen.contains("[-1] 2 / → / D"));
+        assert!(!full_screen.contains("[1] -1"));
+        assert!(!full_screen.contains("[2] -1"));
+        // Dead timer banner and duplicate bottom outcome bar hidden on completed fight
+        assert!(!full_screen.contains("Timer"));
+        assert!(!full_screen.contains("COMPLETE — 00:00"));
+        assert!(!full_screen.contains("✅"));
         // Issue #13: winner and loser clearly shown instead of FINAL
         assert!(full_screen.contains("WINNER"));
         assert!(full_screen.contains("LOSER"));
@@ -1363,6 +1931,348 @@ mod tests {
             total_row >= result_row + 2,
             "Expected blank line between Result and TOTAL"
         );
+    }
+
+    #[test]
+    fn test_settings_modal_rendering_and_dropbox_configuration() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_test_matches.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        app.open_settings();
+        assert_eq!(app.screen, Screen::Settings);
+
+        let backend = TestBackend::new(110, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+
+        let mut lines = Vec::new();
+        for y in 0..buf.area.height {
+            let mut row = String::new();
+            for x in 0..buf.area.width {
+                let sym = buf[(x, y)].symbol();
+                assert_eq!(sym.chars().count(), 1);
+                row.push_str(sym);
+            }
+            lines.push(row);
+        }
+        let full_screen = lines.join("\n");
+        assert!(full_screen.contains("Settings"));
+        assert!(full_screen.contains("Dropbox Sync"));
+        assert!(full_screen.contains("Dropbox App Key"));
+        assert!(full_screen.contains("Auth Code / Access Token"));
+        assert!(full_screen.contains("/matches.json"));
+        assert!(full_screen.contains("[ Authorize ]"));
+        assert!(full_screen.contains("[ Sync Now ]"));
+        assert!(full_screen.contains("[ Clear Token ]"));
+
+        // Verify empty App Key surfaces inline error inside Settings modal
+        assert!(app.start_dropbox_oauth().is_none());
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let err_buf = terminal.backend().buffer();
+        let err_screen: String = (0..err_buf.area.height)
+            .map(|y| {
+                (0..err_buf.area.width)
+                    .map(|x| err_buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(err_screen.contains("Enter your Dropbox App Key first."));
+
+        // Verify OAuth PKCE initiation updates state and focuses AuthCodeOrToken
+        app.input_dropbox_app_key = "test_app_key_777".to_string();
+        let auth_url = app.start_dropbox_oauth().expect("Should generate PKCE URL");
+        assert!(auth_url.contains("client_id=test_app_key_777"));
+        assert!(app.input_dropbox_enabled);
+        assert_eq!(app.settings_field, SettingsField::AuthCodeOrToken);
+    }
+
+    fn render_to_string(app: &mut App, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_80x24_screens_and_modals_render_cleanly() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_test_80x24.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        // 1. Active Scoring at 80x24: card hints, Finish button, Scorecard & right-aligned footer must not clip
+        let mut active = BoxingMatch::new(
+            "Oleksandr Usyk",
+            "Tyson Fury",
+            NaiveDate::from_ymd_opt(2024, 5, 18).unwrap(),
+        );
+        active.lock_round(); // walkout
+        active.deduct_point(FighterSide::FighterB);
+        active.lock_round(); // R1 10-9
+        app.start_scoring_match(active);
+        let scoring_screen = render_to_string(&mut app, 80, 24);
+        assert!(scoring_screen.contains("[1] -1   [W] +1"));
+        assert!(scoring_screen.contains("[2] -1   [E] +1"));
+        assert!(scoring_screen.contains("[F]inish Fight"));
+        assert!(scoring_screen.contains("Walkout"));
+        assert!(scoring_screen.contains("[Esc] Matches"));
+
+        // 2. Finish Match modal at 80x24: concise RTD description & footer fit cleanly
+        app.open_finish_match_modal_with(Some(FinishMethod::Rtd));
+        let finish_screen = render_to_string(&mut app, 80, 24);
+        assert!(finish_screen.contains("◄  RTD (Corner Retirement)  ►"));
+        assert!(finish_screen.contains("[Enter] Confirm"));
+        assert!(finish_screen.contains("[Esc] Cancel"));
+
+        // 3. Edit BoxRec modal at 80x24: keyboard [O]pen visible
+        app.screen = Screen::Scoring;
+        app.open_boxrec_editor();
+        let boxrec_screen = render_to_string(&mut app, 80, 24);
+        assert!(boxrec_screen.contains("[O]pen"));
+        assert!(boxrec_screen.contains("[Enter] Save"));
+
+        // 4. New Match modal at 80x24: inline error renders without redundant preview box
+        app.screen = Screen::Home;
+        app.open_new_match_form();
+        app.handle_new_match_enter();
+        let new_match_screen = render_to_string(&mut app, 80, 24);
+        assert!(new_match_screen.contains("Enter Fighter 1 name."));
+        assert!(new_match_screen.contains("[Enter] Next/Start"));
+
+        // 5. Settings modal at 80x24: Actions row remains intact even when sync_status is a long error
+        app.screen = Screen::Home;
+        app.open_settings();
+        app.sync_status = "Error: Dropbox authentication expired or invalid token".to_string();
+        let settings_screen = render_to_string(&mut app, 80, 24);
+        assert!(settings_screen.contains("[ Authorize ]"));
+        assert!(settings_screen.contains("[ Sync Now ]"));
+        assert!(settings_screen.contains("[ Clear Token ]"));
+        assert!(settings_screen.contains("[Esc] Cancel"));
+    }
+
+    #[test]
+    fn test_long_token_input_scrolls_horizontally_in_settings_modal() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_test_scroll.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        app.open_settings();
+        app.settings_field = SettingsField::AuthCodeOrToken;
+        app.input_dropbox_token = format!("{}{}", "a".repeat(120), "TAIL_TOKEN_999");
+
+        let screen = render_to_string(&mut app, 80, 24);
+        assert!(
+            screen.contains("TAIL_TOKEN_999"),
+            "Long Dropbox tokens must scroll horizontally so the typed/pasted tail stays visible"
+        );
+    }
+
+    #[test]
+    fn test_timer_bar_height_is_single_text_row_issue_26() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_issue26.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        let mut active = BoxingMatch::new(
+            "Oleksandr Usyk",
+            "Tyson Fury",
+            NaiveDate::from_ymd_opt(2024, 5, 18).unwrap(),
+        );
+        active.lock_round(); // walkout -> now Round 1 active
+        app.start_scoring_match(active);
+
+        let backend = TestBackend::new(110, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let timer_text_y = rows
+            .iter()
+            .position(|r| r.contains("ROUND 1 — 03:00"))
+            .expect("Timer text row must exist");
+
+        // Row directly above the timer text must be the top border ("Timer"), NOT an empty green bar row
+        let row_above = &rows[timer_text_y - 1];
+        assert!(
+            row_above.contains("Timer"),
+            "Timer bar must be 1 inner row tall with border directly above text; got: {}",
+            row_above
+        );
+        assert!(
+            rows[timer_text_y + 1].contains('└'),
+            "Bottom border must sit directly beneath timer text row"
+        );
+    }
+
+    #[test]
+    fn test_action_bar_fills_full_width_without_right_gap_issue_25() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_issue25.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        let mut active = BoxingMatch::new(
+            "Oleksandr Usyk",
+            "Tyson Fury",
+            NaiveDate::from_ymd_opt(2024, 5, 18).unwrap(),
+        );
+        active.lock_round(); // R1 active
+        app.start_scoring_match(active);
+
+        for width in [80u16, 104, 140, 141] {
+            let height = 24u16;
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|f| draw(f, &mut app)).unwrap();
+            let buf = terminal.backend().buffer();
+
+            // Action bar sits 1 row above the footer inside margin(1): height - 3
+            let action_y = height - 3;
+            let right_inner_x = width - 2;
+            assert_eq!(
+                buf[(right_inner_x, action_y)].bg,
+                Color::Red,
+                "Action bar must reach the rightmost inner column (width={}) with no right-hand gap",
+                width
+            );
+        }
+    }
+
+    #[test]
+    fn test_scoring_screen_uses_plain_shortcuts_without_hieroglyphics_issue_23() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_issue23.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        let mut active = BoxingMatch::new(
+            "Anthony Joshua",
+            "Daniel Dubois",
+            NaiveDate::from_ymd_opt(2024, 9, 21).unwrap(),
+        );
+        active.lock_round(); // R1 active
+        app.start_scoring_match(active);
+
+        let screen = render_to_string(&mut app, 104, 24);
+        assert!(screen.contains("[1] -1   [W] +1"));
+        assert!(screen.contains("[2] -1   [E] +1"));
+        assert!(!screen.contains("[+1] ! / W"));
+        assert!(!screen.contains("[+1] @ / E"));
+        assert!(!screen.contains("Scoring Round 1"));
+    }
+
+    #[test]
+    fn test_zx_spectrum_guide_renders_as_side_buddy_and_compact_strip_issue_24() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_issue24.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+        app.matches.push(BoxingMatch::new(
+            "Oleksandr Usyk",
+            "Tyson Fury",
+            NaiveDate::from_ymd_opt(2024, 5, 18).unwrap(),
+        ));
+        app.show_guide = true;
+
+        // 1. Wide terminal: side buddy next to Matches table
+        let wide_backend = TestBackend::new(110, 24);
+        let mut wide_term = Terminal::new(wide_backend).unwrap();
+        wide_term.draw(|f| draw(f, &mut app)).unwrap();
+        let wide_buf = wide_term.backend().buffer();
+        let wide_str: String = (0..wide_buf.area.height)
+            .map(|y| {
+                (0..wide_buf.area.width)
+                    .map(|x| wide_buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(wide_str.contains("Matches"));
+        assert!(wide_str.contains("Oleksandr Usyk v Tyson Fury"));
+        assert!(wide_str.contains("QUICK GUIDE"));
+        assert!(wide_str.contains("[1]/[2]"));
+        assert!(wide_str.contains("[W]/[E]"));
+        // Verify ZX Spectrum 4-colour rainbow stripe cells exist
+        let has_color = |c: Color| {
+            (0..wide_buf.area.height).any(|y| {
+                (0..wide_buf.area.width)
+                    .any(|x| wide_buf[(x, y)].symbol() == "█" && wide_buf[(x, y)].fg == c)
+            })
+        };
+        assert!(has_color(Color::LightRed));
+        assert!(has_color(Color::Yellow));
+        assert!(has_color(Color::Green));
+        assert!(has_color(Color::Cyan));
+
+        // 2. Narrow 80x24 terminal: compact bottom tip strip keeps Matches readable
+        let narrow_str = render_to_string(&mut app, 80, 24);
+        assert!(narrow_str.contains("Oleksandr Usyk v Tyson Fury"));
+        assert!(narrow_str.contains("QUICK GUIDE"));
+    }
+
+    #[test]
+    fn test_qa_polish_timer_title_reopened_walkout_and_80x24_walkout_footer() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_qa_polish.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        // 1. Initial Walkout at 80x24: full status fits and redundant [0] Walkout / [U]ndo are hidden
+        let walkout_match = BoxingMatch::new(
+            "Anthony Joshua",
+            "Daniel Dubois",
+            NaiveDate::from_ymd_opt(2024, 9, 21).unwrap(),
+        );
+        app.start_scoring_match(walkout_match.clone());
+        let walkout_screen = render_to_string(&mut app, 80, 24);
+        assert!(walkout_screen.contains("Walkout — [Enter] Start R1"));
+        assert!(walkout_screen.contains("[B]oxRec  [Esc] Matches"));
+        assert!(!walkout_screen.contains("[0] Walkout"));
+        assert!(!walkout_screen.contains("[U]ndo"));
+
+        // 2. Paused Timer title switches to [P] Resume and exposes [T] Skip
+        app.lock_current_round(); // enters Round 1
+        app.timer.as_mut().unwrap().paused = true;
+        let paused_screen = render_to_string(&mut app, 104, 24);
+        assert!(paused_screen.contains("Timer  [P] Resume  [T] Skip"));
+
+        // 3. Re-opening Walkout (0) on an already-completed fight hides the dead Timer bar
+        let mut finished = walkout_match;
+        finished.finish_match(MatchOutcome {
+            method: FinishMethod::Ko,
+            winner: Some(FighterSide::FighterB),
+            round: 5,
+        });
+        app.start_scoring_match(finished);
+        app.open_walkout_stage();
+        let reopened_screen = render_to_string(&mut app, 104, 24);
+        assert!(!reopened_screen.contains("Timer"));
+        assert!(!reopened_screen.contains("COMPLETE — 00:00"));
+        assert!(reopened_screen.contains("[Enter] Lock Walkout"));
+
+        // 4. Long Dropbox error string in top bar & Settings truncates cleanly with ellipsis
+        app.screen = Screen::Home;
+        app.settings.dropbox.enabled = true;
+        app.sync_status =
+            "Error: Dropbox authentication expired or invalid_access_token/very_long_detail"
+                .to_string();
+        let home_err = render_to_string(&mut app, 80, 24);
+        assert!(home_err.contains('…'));
+        app.open_settings();
+        app.sync_status =
+            "Error: Dropbox authentication expired or invalid_access_token/very_long_detail_extra"
+                .to_string();
+        let settings_err = render_to_string(&mut app, 80, 24);
+        assert!(settings_err.contains('…'));
     }
 
     fn buffer_to_svg(buf: &ratatui::buffer::Buffer, title: &str) -> String {

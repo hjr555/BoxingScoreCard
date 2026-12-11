@@ -1,14 +1,24 @@
+pub mod dropbox;
 pub mod models;
 pub mod service;
+pub mod settings;
 pub mod storage;
 pub mod timer;
 
+pub use dropbox::{
+    build_curl_args, build_curl_config, merge_matches, resolve_match_conflict,
+    CurlDropboxTransport, DropboxClient, DropboxError, DropboxTransport, HttpResponse,
+    OAuthTokenResponse, PkceSession, SyncOutcome, TempFileGuard,
+};
 pub use models::{
     fighter_last_name, ActiveRound, BoxingMatch, FighterSide, FinishMethod, MatchOutcome,
     RoundScore, DEFAULT_BREAK_DURATION_SECS, DEFAULT_INITIAL_POINTS, DEFAULT_ROUND_DURATION_SECS,
     DEFAULT_SCHEDULED_ROUNDS, WALKOUT_ROUND_NUMBER,
 };
 pub use service::ScoringService;
+pub use settings::{
+    AppSettings, DropboxSettings, JsonSettingsRepository, DEFAULT_DROPBOX_REMOTE_PATH,
+};
 pub use storage::{JsonMatchRepository, MatchRepository, StorageError};
 pub use timer::{MatchTimer, TimerPhase, TimerPrompt};
 
@@ -316,5 +326,281 @@ mod tests {
         assert_eq!(fighter_to_id.get("Anthony Joshua").map(String::as_str), Some("659461"));
         assert_eq!(fighter_to_id.get("Oleksandr Usyk").map(String::as_str), Some("659772"));
         assert_eq!(fighter_to_id.get("Tyson Fury").map(String::as_str), Some("479205"));
+    }
+
+    #[test]
+    fn test_pkce_rfc7636_s256_challenge() {
+        // RFC 7636 Appendix B standard test vector
+        let pkce = PkceSession::from_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+        assert_eq!(
+            pkce.code_challenge,
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        let url = pkce.authorize_url("my_app_key_123");
+        assert!(url.contains("client_id=my_app_key_123"));
+        assert!(url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("token_access_type=offline"));
+    }
+
+    #[test]
+    fn test_merge_matches_and_conflict_resolution() {
+        let date1 = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        let date2 = NaiveDate::from_ymd_opt(2026, 10, 17).unwrap();
+
+        // Match 1: exists on both devices; remote has more rounds locked, local has BoxRec ID
+        let mut m1_local = BoxingMatch::new("Usyk", "Fury", date1);
+        m1_local.set_boxrec_id(FighterSide::FighterA, "659772");
+        m1_local.lock_round(); // walkout locked
+
+        let mut m1_remote = m1_local.clone();
+        m1_remote.fighter_a_boxrec_id = None;
+        m1_remote.deduct_point(FighterSide::FighterB);
+        m1_remote.lock_round(); // Round 1 locked (10-9)
+
+        // Match 2: only on local
+        let m2_local = BoxingMatch::new("Dubois", "Wardley", date2);
+
+        // Match 3: on remote, but deleted locally
+        let m3_deleted = BoxingMatch::new("Joshua", "Ngannou", date1);
+        let deleted_id = m3_deleted.id;
+
+        let merged = merge_matches(
+            &[m1_local.clone(), m2_local.clone()],
+            &[m1_remote.clone(), m3_deleted],
+            &[deleted_id],
+        );
+
+        assert_eq!(merged.len(), 2);
+        // Sorted reverse chronologically (date2 first, then date1)
+        assert_eq!(merged[0].id, m2_local.id);
+        assert_eq!(merged[1].id, m1_local.id);
+        // Remote's Round 1 lock won, and local's BoxRec ID was preserved
+        assert_eq!(merged[1].locked_rounds.len(), 1);
+        assert_eq!(merged[1].total_scores(), (10, 9));
+        assert_eq!(merged[1].boxrec_id(FighterSide::FighterA), Some("659772"));
+    }
+
+    #[test]
+    fn test_dropbox_client_sync_and_token_refresh() {
+        use std::sync::Mutex;
+
+        struct MockTransport {
+            calls: Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+            remote_json: Mutex<Option<String>>,
+            fail_first_download_401: Mutex<bool>,
+        }
+
+        impl DropboxTransport for MockTransport {
+            fn post(
+                &self,
+                url: &str,
+                headers: &[(&str, &str)],
+                body: &[u8],
+            ) -> Result<HttpResponse, DropboxError> {
+                let hdrs: Vec<(String, String)> = headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+                let body_str = String::from_utf8_lossy(body).to_string();
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((url.to_string(), hdrs, body_str.clone()));
+
+                if url == dropbox::DROPBOX_TOKEN_URL {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: r#"{"access_token":"fresh_token_abc","refresh_token":"ref_xyz","expires_in":14400}"#.to_string(),
+                    });
+                }
+                if url == dropbox::DROPBOX_DOWNLOAD_URL {
+                    let mut fail = self.fail_first_download_401.lock().unwrap();
+                    if *fail {
+                        *fail = false;
+                        return Ok(HttpResponse {
+                            status: 401,
+                            body: r#"{"error_summary":"expired_access_token/..."}"#.to_string(),
+                        });
+                    }
+                    let rem = self.remote_json.lock().unwrap();
+                    return match &*rem {
+                        Some(json) => Ok(HttpResponse {
+                            status: 200,
+                            body: json.clone(),
+                        }),
+                        None => Ok(HttpResponse {
+                            status: 409,
+                            body: r#"{"error_summary":"path/not_found/..."}"#.to_string(),
+                        }),
+                    };
+                }
+                if url == dropbox::DROPBOX_UPLOAD_URL {
+                    *self.remote_json.lock().unwrap() = Some(body_str);
+                    return Ok(HttpResponse {
+                        status: 200,
+                        body: r#"{"name":"matches.json"}"#.to_string(),
+                    });
+                }
+                 unreachable!()
+            }
+        }
+
+        let transport = MockTransport {
+            calls: Mutex::new(Vec::new()),
+            remote_json: Mutex::new(None),
+            fail_first_download_401: Mutex::new(true),
+        };
+        let client = DropboxClient::new(transport);
+
+        let mut settings = DropboxSettings {
+            enabled: true,
+            app_key: "app_123".to_string(),
+            access_token: Some("expired_token".to_string()),
+            refresh_token: Some("refresh_999".to_string()),
+            remote_path: "/matches.json".to_string(),
+            deleted_match_ids: Vec::new(),
+        };
+
+        let m = BoxingMatch::new(
+            "Daniel Dubois",
+            "Fabio Wardley",
+            NaiveDate::from_ymd_opt(2026, 10, 17).unwrap(),
+        );
+        let outcome = client.sync_matches(&mut settings, &[m.clone()]).unwrap();
+        assert!(outcome.token_refreshed);
+        assert!(outcome.remote_updated);
+        assert!(!outcome.local_updated);
+        assert_eq!(settings.access_token.as_deref(), Some("fresh_token_abc"));
+        assert_eq!(outcome.matches.len(), 1);
+    }
+
+    #[test]
+    fn test_undo_and_restore_win_over_stale_remote_during_dropbox_sync() {
+        let date = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+
+        // 1. Undo last locked round must not be reverted by stale remote copy
+        let mut local = BoxingMatch::new("Usyk", "Fury", date);
+        local.lock_round(); // walkout
+        local.deduct_point(FighterSide::FighterB);
+        local.lock_round(); // R1 10-9
+        let remote_before_undo = local.clone();
+
+        assert!(local.undo_last_round());
+        assert!(local.locked_rounds.is_empty());
+        assert_eq!(local.active_round.as_ref().unwrap().round_number, 1);
+
+        let merged = merge_matches(&[local.clone()], &[remote_before_undo], &[]);
+        assert_eq!(merged.len(), 1);
+        assert!(
+            merged[0].locked_rounds.is_empty(),
+            "Local undo must win over stale remote snapshot"
+        );
+        assert_eq!(merged[0].active_round.as_ref().unwrap().round_number, 1);
+
+        // 2. Restoring a point must not be reverted by stale remote deduction
+        let mut local2 = BoxingMatch::new("Joshua", "Dubois", date);
+        local2.lock_round(); // walkout
+        assert!(local2.deduct_point(FighterSide::FighterB));
+        let remote_before_restore = local2.clone();
+
+        assert!(local2.restore_point(FighterSide::FighterB));
+        let merged2 = merge_matches(&[local2], &[remote_before_restore], &[]);
+        assert_eq!(
+            merged2[0].active_round.as_ref().unwrap().fighter_b_score,
+            10,
+            "Local point restoration must win over stale remote deduction"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_settings_repository_saves_with_0600_permissions_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("boxing-settings-perm-{}", uuid::Uuid::new_v4()));
+        let settings_path = dir.join("settings.json");
+        let repo = JsonSettingsRepository::new(&settings_path);
+
+        let mut settings = AppSettings::default();
+        settings.dropbox.enabled = true;
+        settings.dropbox.app_key = "app_key_secret".to_string();
+        settings.dropbox.access_token = Some("access_secret".to_string());
+        settings.dropbox.refresh_token = Some("refresh_secret".to_string());
+
+        repo.save(&settings).expect("save settings");
+        let mode = std::fs::metadata(&settings_path)
+            .expect("settings metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            mode, 0o600,
+            "settings.json containing OAuth tokens must be owner-only (0600), got {:o}",
+            mode
+        );
+    }
+
+    #[test]
+    fn test_curl_config_keeps_secrets_out_of_argv_and_escapes_headers() {
+        let secret_token = "sl.SECRET_BEARER_TOKEN_XYZ_999";
+        let headers = [
+            ("Authorization", format!("Bearer {}", secret_token)),
+            (
+                "Dropbox-API-Arg",
+                "{\"path\":\"/matches.json\"}\r\nX-Injected: evil".to_string(),
+            ),
+        ];
+        let header_refs: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+
+        let cfg = build_curl_config(&header_refs);
+        assert!(cfg.contains(&format!("header = \"Authorization: Bearer {}\"", secret_token)));
+        assert!(cfg.contains(r#"header = "Dropbox-API-Arg: {\"path\":\"/matches.json\"}X-Injected: evil""#));
+        assert!(!cfg.contains('\r'));
+
+        let cfg_path = std::path::Path::new("/tmp/fake-hdr.cfg");
+        let body_path = std::path::Path::new("/tmp/fake-body.tmp");
+        let args = build_curl_args(cfg_path, Some(body_path), dropbox::DROPBOX_UPLOAD_URL);
+        assert!(args.iter().any(|a| a == "-K"));
+        let expected_data_arg = format!("@{}", body_path.display());
+        assert!(args.iter().any(|a| a == &expected_data_arg));
+        assert!(
+            !args.iter().any(|a| a.contains("Bearer") || a.contains(secret_token)),
+            "OAuth Bearer token must never appear in curl argv"
+        );
+    }
+
+    #[test]
+    fn test_curl_temp_file_guard_handles_large_payloads_and_cleans_up() {
+        // Larger than typical 64 KiB OS pipe buffer (matches.test.json is ~148 KiB)
+        let payload = vec![b'x'; 200_000];
+        let path_copy;
+        {
+            let guard = TempFileGuard::create_private("boxing-test-large", "tmp", &payload)
+                .expect("create private temp file");
+            path_copy = guard.path().to_path_buf();
+            assert!(path_copy.exists());
+            let written = std::fs::read(&path_copy).expect("read back payload");
+            assert_eq!(written.len(), 200_000);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path_copy)
+                    .expect("metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o600, "Temp files holding tokens/payloads must be 0600");
+            }
+        }
+        assert!(
+            !path_copy.exists(),
+            "TempFileGuard must delete temp file automatically on drop"
+        );
     }
 }

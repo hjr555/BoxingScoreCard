@@ -49,11 +49,11 @@ impl FinishMethod {
     pub fn description(self) -> &'static str {
         match self {
             FinishMethod::Tko => "TKO (Referee Stoppage)",
-            FinishMethod::Rtd => "RTD (Towel Thrown In / Corner Retirement)",
+            FinishMethod::Rtd => "RTD (Corner Retirement)",
             FinishMethod::Ko => "KO (Knockout)",
             FinishMethod::Dq => "DQ (Disqualification)",
             FinishMethod::Td => "TD (Technical Decision)",
-            FinishMethod::Decision => "Decision / Mark Complete",
+            FinishMethod::Decision => "Decision (Points)",
         }
     }
 
@@ -190,6 +190,8 @@ pub struct BoxingMatch {
     pub outcome: Option<MatchOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_round: Option<ActiveRound>,
+    #[serde(default)]
+    pub revision: u64,
 }
 
 /// Extracts the fighter's surname/last name (or full name if single-word) for compact displays.
@@ -234,6 +236,7 @@ impl BoxingMatch {
             active_round: Some(ActiveRound::new(WALKOUT_ROUND_NUMBER)),
             outcome: None,
             resume_round: None,
+            revision: 0,
         }
     }
 
@@ -293,28 +296,36 @@ impl BoxingMatch {
         } else {
             Some(trimmed)
         };
-        match side {
-            FighterSide::FighterA => self.fighter_a_boxrec_id = value,
-            FighterSide::FighterB => self.fighter_b_boxrec_id = value,
+        let slot = match side {
+            FighterSide::FighterA => &mut self.fighter_a_boxrec_id,
+            FighterSide::FighterB => &mut self.fighter_b_boxrec_id,
+        };
+        if *slot != value {
+            *slot = value;
+            self.revision = self.revision.saturating_add(1);
         }
     }
 
     /// Deducts a point from the specified fighter in the active round (or walkout).
     pub fn deduct_point(&mut self, side: FighterSide) -> bool {
         if let Some(active) = &mut self.active_round {
-            active.deduct_point(side)
-        } else {
-            false
+            if active.deduct_point(side) {
+                self.revision = self.revision.saturating_add(1);
+                return true;
+            }
         }
+        false
     }
 
     /// Restores a point to the specified fighter in the active round (or walkout, up to 10).
     pub fn restore_point(&mut self, side: FighterSide) -> bool {
         if let Some(active) = &mut self.active_round {
-            active.restore_point(side)
-        } else {
-            false
+            if active.restore_point(side) {
+                self.revision = self.revision.saturating_add(1);
+                return true;
+            }
         }
+        false
     }
 
     /// Opens or re-opens the Pre-Fight Walkout (`round_number == 0`) for scoring,
@@ -335,6 +346,7 @@ impl BoxingMatch {
             fighter_a_score: a,
             fighter_b_score: b,
         });
+        self.revision = self.revision.saturating_add(1);
     }
 
     /// Next official round number that has not been locked yet (`1..=scheduled_rounds`), or `None` if all rounds are locked.
@@ -387,6 +399,7 @@ impl BoxingMatch {
             }
         }
 
+        self.revision = self.revision.saturating_add(1);
         Some(locked)
     }
 
@@ -405,6 +418,7 @@ impl BoxingMatch {
             }
         }
         self.outcome = Some(outcome);
+        self.revision = self.revision.saturating_add(1);
     }
 
     /// Undoes a stoppage/completion or the last locked round (or steps back from Round 1 into Walkout).
@@ -418,10 +432,12 @@ impl BoxingMatch {
         {
             if let Some(resumed) = self.resume_round.take() {
                 self.active_round = Some(resumed);
+                self.revision = self.revision.saturating_add(1);
                 return true;
             }
             if self.outcome.is_some() {
                 self.active_round = None;
+                self.revision = self.revision.saturating_add(1);
                 return true;
             }
             return false;
@@ -432,10 +448,12 @@ impl BoxingMatch {
             self.outcome = None;
             if let Some(resumed) = self.resume_round.take() {
                 self.active_round = Some(resumed);
+                self.revision = self.revision.saturating_add(1);
                 return true;
             }
             if let Some(next_round) = self.next_unlocked_round_number() {
                 self.active_round = Some(ActiveRound::new(next_round));
+                self.revision = self.revision.saturating_add(1);
                 return true;
             }
         }
@@ -448,6 +466,7 @@ impl BoxingMatch {
                 fighter_a_score: last.fighter_a_score,
                 fighter_b_score: last.fighter_b_score,
             });
+            self.revision = self.revision.saturating_add(1);
             true
         } else if self
             .active_round

@@ -51,6 +51,11 @@ impl JsonMatchRepository {
         fs::rename(&tmp_path, &self.file_path)?;
         Ok(())
     }
+
+    /// Replaces the entire stored match list atomically (used after multi-device sync merge).
+    pub fn save_all(&self, matches: &[BoxingMatch]) -> Result<(), StorageError> {
+        self.write_all(matches)
+    }
 }
 
 impl MatchRepository for JsonMatchRepository {
