@@ -351,79 +351,122 @@ fn handle_key_event(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
                 }
             }
         },
-        Screen::NewMatch => match code {
-            KeyCode::Esc => {
-                app.modal_error = None;
-                app.screen = Screen::Home;
-                app.status_message = "Cancelled new match creation.".to_string();
-            }
-            KeyCode::Tab | KeyCode::Down => {
-                app.modal_error = None;
-                app.form_field = app.form_field.next();
-            }
-            KeyCode::BackTab | KeyCode::Up => {
-                app.modal_error = None;
-                app.form_field = app.form_field.prev();
-            }
-            KeyCode::Enter => {
-                app.handle_new_match_enter();
-            }
-            KeyCode::Left if app.form_field == FormField::Date => {
-                app.modal_error = None;
-                app.step_input_date_days(-1);
-            }
-            KeyCode::Right if app.form_field == FormField::Date => {
-                app.modal_error = None;
-                app.step_input_date_days(1);
-            }
-            KeyCode::Left if app.form_field == FormField::Rounds => {
-                app.modal_error = None;
-                if app.input_rounds > 1 {
-                    app.input_rounds -= 1;
-                }
-            }
-            KeyCode::Right if app.form_field == FormField::Rounds => {
-                app.modal_error = None;
-                if app.input_rounds < 15 {
-                    app.input_rounds += 1;
-                }
-            }
-            KeyCode::Backspace => {
-                app.modal_error = None;
-                match app.form_field {
-                    FormField::FighterA => {
-                        app.input_fighter_a.pop();
+        Screen::NewMatch => {
+            if app.boxrec_search_open {
+                match code {
+                    KeyCode::Esc => {
+                        app.close_boxrec_search();
                     }
-                    FormField::FighterB => {
-                        app.input_fighter_b.pop();
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        if app.boxrec_search_idx > 0 {
+                            app.boxrec_search_idx -= 1;
+                        }
                     }
-                    FormField::Date | FormField::Rounds => {}
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if app.boxrec_search_idx + 1 < app.boxrec_search_results.len() {
+                            app.boxrec_search_idx += 1;
+                        }
+                    }
+                    KeyCode::Enter => {
+                        app.apply_selected_boxrec_fighter();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            if modifiers.contains(KeyModifiers::CONTROL) {
+                if matches!(code, KeyCode::Char('f') | KeyCode::Char('F')) {
+                    if matches!(app.form_field, FormField::FighterA | FormField::FighterB) {
+                        app.start_new_match_boxrec_search();
+                    }
+                    return;
                 }
             }
-            KeyCode::Char(c) => {
-                app.modal_error = None;
-                match app.form_field {
-                    FormField::FighterA => app.input_fighter_a.push(c),
-                    FormField::FighterB => app.input_fighter_b.push(c),
-                    FormField::Date => match c {
-                        '[' => app.step_input_date_months(-1),
-                        ']' => app.step_input_date_months(1),
-                        '-' => app.step_input_date_years(-1),
-                        '+' | '=' => app.step_input_date_years(1),
-                        't' | 'T' => app.reset_input_date_today(),
-                        _ => {}
-                    },
-                    FormField::Rounds => {
-                        if c == '+' && app.input_rounds < 15 {
-                            app.input_rounds += 1;
-                        } else if c == '-' && app.input_rounds > 1 {
-                            app.input_rounds -= 1;
+
+            match code {
+                KeyCode::Esc => {
+                    app.close_boxrec_search();
+                    app.modal_error = None;
+                    app.screen = Screen::Home;
+                    app.status_message = "Cancelled new match creation.".to_string();
+                }
+                KeyCode::Tab | KeyCode::Down => {
+                    app.modal_error = None;
+                    app.form_field = app.form_field.next();
+                }
+                KeyCode::BackTab | KeyCode::Up => {
+                    app.modal_error = None;
+                    app.form_field = app.form_field.prev();
+                }
+                KeyCode::Enter => {
+                    app.handle_new_match_enter();
+                }
+                KeyCode::Left if app.form_field == FormField::Date => {
+                    app.modal_error = None;
+                    app.step_input_date_days(-1);
+                }
+                KeyCode::Right if app.form_field == FormField::Date => {
+                    app.modal_error = None;
+                    app.step_input_date_days(1);
+                }
+                KeyCode::Left if app.form_field == FormField::Rounds => {
+                    app.modal_error = None;
+                    if app.input_rounds > 1 {
+                        app.input_rounds -= 1;
+                    }
+                }
+                KeyCode::Right if app.form_field == FormField::Rounds => {
+                    app.modal_error = None;
+                    if app.input_rounds < 15 {
+                        app.input_rounds += 1;
+                    }
+                }
+                KeyCode::Backspace => {
+                    app.modal_error = None;
+                    match app.form_field {
+                        FormField::FighterA => {
+                            app.input_fighter_a.pop();
+                            app.input_new_boxrec_a = None;
+                        }
+                        FormField::FighterB => {
+                            app.input_fighter_b.pop();
+                            app.input_new_boxrec_b = None;
+                        }
+                        FormField::Date | FormField::Rounds => {}
+                    }
+                }
+                KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
+                    app.modal_error = None;
+                    match app.form_field {
+                        FormField::FighterA => {
+                            app.input_fighter_a.push(c);
+                            app.input_new_boxrec_a = None;
+                        }
+                        FormField::FighterB => {
+                            app.input_fighter_b.push(c);
+                            app.input_new_boxrec_b = None;
+                        }
+                        FormField::Date => match c {
+                            '[' => app.step_input_date_months(-1),
+                            ']' => app.step_input_date_months(1),
+                            '-' => app.step_input_date_years(-1),
+                            '+' | '=' => app.step_input_date_years(1),
+                            't' | 'T' => app.reset_input_date_today(),
+                            _ => {}
+                        },
+                        FormField::Rounds => {
+                            if c == '+' && app.input_rounds < 15 {
+                                app.input_rounds += 1;
+                            } else if c == '-' && app.input_rounds > 1 {
+                                app.input_rounds -= 1;
+                            }
                         }
                     }
                 }
+                _ => {}
             }
-            _ => {}
-        },
+        }
         Screen::EditBoxRec => match code {
             KeyCode::Esc => {
                 app.modal_error = None;
@@ -646,11 +689,7 @@ fn handle_key_event(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
                 }
             }
             KeyCode::Char('t') | KeyCode::Char('T') => {
-                if let Some(ref mut timer) = app.timer {
-                    if timer.skip_phase().is_some() {
-                        app.alert_until = Some(Instant::now() + Duration::from_secs(3));
-                    }
-                }
+                app.skip_timer_phase();
             }
             _ => {}
         },
@@ -1335,5 +1374,337 @@ mod tests {
             !app.sync_in_flight && app.dropbox_event_rx.is_none(),
             "Disabled sync must not fire an unsolicited outbound Dropbox request"
         );
+    }
+
+    #[test]
+    fn test_round_auto_locks_when_break_completes_without_resetting_timer_issue_27() {
+        let dir = std::env::temp_dir().join(format!("boxing-autolock-{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("matches.json");
+        let repo = JsonMatchRepository::new(&db_path);
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        let date = NaiveDate::from_ymd_opt(2025, 5, 18).unwrap();
+        let created = app
+            .service
+            .create_match("Oleksandr Usyk", "Tyson Fury", date, 12)
+            .expect("create match");
+        app.start_scoring_match(created);
+
+        // Lock Walkout -> opens Round 1 and starts the 3:00 clock
+        app.lock_current_round();
+        assert_eq!(
+            app.current_match
+                .as_ref()
+                .unwrap()
+                .active_round
+                .as_ref()
+                .unwrap()
+                .round_number,
+            1
+        );
+
+        // Score Round 1 (10-9 Usyk) and let Round 1 run to the end-of-round bell
+        app.deduct_point(FighterSide::FighterB);
+        app.on_tick(Duration::from_secs(180));
+        assert!(matches!(
+            app.timer.as_ref().unwrap().phase,
+            boxing_core::TimerPhase::InBreak {
+                after_round: 1,
+                next_round: 2
+            }
+        ));
+        // During the 1-minute break, Round 1 stays open so the user can still adjust the score
+        assert_eq!(
+            app.current_match
+                .as_ref()
+                .unwrap()
+                .active_round
+                .as_ref()
+                .unwrap()
+                .round_number,
+            1
+        );
+        app.deduct_point(FighterSide::FighterB); // adjust to 10-8 during the break
+
+        // When the 1-minute break ends (Round 2 bell), Round 1 auto-locks and Round 2 opens cleanly
+        app.on_tick(Duration::from_secs(60));
+        let m = app.current_match.as_ref().unwrap();
+        assert_eq!(m.locked_rounds.len(), 1);
+        assert_eq!(m.locked_rounds[0].round_number, 1);
+        assert_eq!(m.locked_rounds[0].fighter_a_score, 10);
+        assert_eq!(m.locked_rounds[0].fighter_b_score, 8);
+        assert_eq!(m.active_round.as_ref().unwrap().round_number, 2);
+        assert_eq!(
+            app.timer.as_ref().unwrap().phase,
+            boxing_core::TimerPhase::InRound { round: 2 }
+        );
+        assert_eq!(app.timer.as_ref().unwrap().remaining, Duration::from_secs(180));
+
+        // Verify persisted to disk
+        let reloaded = app.service.list_matches().expect("reload");
+        assert_eq!(reloaded[0].locked_rounds.len(), 1);
+        assert_eq!(reloaded[0].locked_rounds[0].fighter_b_score, 8);
+
+        // If the user already locked Round 2 manually during the break, Round 3's bell must NOT double-lock Round 3
+        app.on_tick(Duration::from_secs(180)); // end of R2 -> InBreak { after_round: 2, next_round: 3 }
+        app.lock_current_round(); // manual lock of R2 during break -> active_round is now R3
+        assert_eq!(
+            app.current_match
+                .as_ref()
+                .unwrap()
+                .active_round
+                .as_ref()
+                .unwrap()
+                .round_number,
+            3
+        );
+        app.on_tick(Duration::from_secs(60)); // break finishes -> Round 3 bell
+        assert_eq!(
+            app.current_match.as_ref().unwrap().locked_rounds.len(),
+            2,
+            "Round 3 bell must not double-lock already-opened Round 3"
+        );
+        assert_eq!(
+            app.current_match
+                .as_ref()
+                .unwrap()
+                .active_round
+                .as_ref()
+                .unwrap()
+                .round_number,
+            3
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_manual_lock_round_never_resets_active_round_timer_issue_27() {
+        let dir = std::env::temp_dir().join(format!("boxing-no-reset-{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("matches.json");
+        let repo = JsonMatchRepository::new(&db_path);
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        let date = NaiveDate::from_ymd_opt(2025, 5, 18).unwrap();
+        let created = app
+            .service
+            .create_match("Naoya Inoue", "Luis Nery", date, 12)
+            .expect("create match");
+        app.start_scoring_match(created);
+
+        // Lock Walkout -> Round 1 clock starts at 3:00
+        handle_key_event(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        app.on_tick(Duration::from_secs(45));
+        assert_eq!(
+            app.timer.as_ref().unwrap().remaining,
+            Duration::from_secs(135)
+        );
+
+        // Pressing [Enter] early during Round 1 must NOT reset the running clock back to 3:00
+        handle_key_event(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.current_match.as_ref().unwrap().locked_rounds.len(), 1);
+        assert_eq!(
+            app.timer.as_ref().unwrap().phase,
+            boxing_core::TimerPhase::InRound { round: 1 }
+        );
+        assert_eq!(
+            app.timer.as_ref().unwrap().remaining,
+            Duration::from_secs(135),
+            "Manual [Enter] must never reset an active round timer"
+        );
+
+        // Advance into break (35s left) and manually lock Round 2 -> break timer must NOT reset either
+        app.on_tick(Duration::from_secs(135)); // enters InBreak { after_round: 1, next_round: 2 }
+        app.on_tick(Duration::from_secs(25)); // 35s left in break
+        handle_key_event(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            app.timer.as_ref().unwrap().phase,
+            boxing_core::TimerPhase::InBreak {
+                after_round: 1,
+                next_round: 2
+            }
+        ));
+        assert_eq!(
+            app.timer.as_ref().unwrap().remaining,
+            Duration::from_secs(35),
+            "Manual [Enter] during a break must preserve the break timer"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_skip_break_auto_locks_previous_round_issue_27() {
+        let dir = std::env::temp_dir().join(format!("boxing-skip-break-{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("matches.json");
+        let repo = JsonMatchRepository::new(&db_path);
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+
+        let date = NaiveDate::from_ymd_opt(2025, 5, 18).unwrap();
+        let created = app
+            .service
+            .create_match("Canelo Alvarez", "Edgar Berlanga", date, 12)
+            .expect("create match");
+        app.start_scoring_match(created);
+
+        app.lock_current_round(); // Walkout -> Round 1
+        app.deduct_point(FighterSide::FighterB); // 10-9
+
+        // First [T] skips Round 1 into Break — Round 1 stays open for final adjustments
+        handle_key_event(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+        assert!(matches!(
+            app.timer.as_ref().unwrap().phase,
+            boxing_core::TimerPhase::InBreak {
+                after_round: 1,
+                next_round: 2
+            }
+        ));
+        assert!(app.current_match.as_ref().unwrap().locked_rounds.is_empty());
+
+        // Second [T] skips Break into Round 2 — Round 1 auto-locks cleanly
+        handle_key_event(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+        let m = app.current_match.as_ref().unwrap();
+        assert_eq!(m.locked_rounds.len(), 1);
+        assert_eq!(m.locked_rounds[0].fighter_a_score, 10);
+        assert_eq!(m.locked_rounds[0].fighter_b_score, 9);
+        assert_eq!(m.active_round.as_ref().unwrap().round_number, 2);
+        assert_eq!(
+            app.timer.as_ref().unwrap().phase,
+            boxing_core::TimerPhase::InRound { round: 2 }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_new_match_boxrec_search_populates_full_name_and_id_issue_28() {
+        let dir = std::env::temp_dir().join(format!("boxing-boxrec-search-{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("matches.json");
+        let repo = JsonMatchRepository::new(&db_path);
+        let service = ScoringService::new(repo);
+
+        // Seed one saved match with a BoxRec ID so local instant lookup can match Fighter 2 offline
+        let seed_date = NaiveDate::from_ymd_opt(2024, 9, 21).unwrap();
+        service
+            .create_match_with_boxrec(
+                "Anthony Joshua",
+                "Daniel Dubois",
+                Some("659461".to_string()),
+                Some("787430".to_string()),
+                seed_date,
+                12,
+            )
+            .expect("seed match");
+
+        let mut app = App::new(service);
+        app.open_new_match_form();
+
+        // Empty Fighter 1 search shows inline validation error without opening overlay
+        handle_key_event(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        assert!(!app.boxrec_search_open);
+        assert!(app.modal_error.is_some());
+
+        // Type partial name "usyk" and trigger Ctrl+F
+        for ch in "usyk".chars() {
+            handle_key_event(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+        }
+        handle_key_event(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        assert!(app.boxrec_search_open);
+        assert_eq!(app.boxrec_search_side, FighterSide::FighterA);
+        assert_eq!(app.boxrec_search_query, "usyk");
+
+        // Deliver remote search results through background channel (offline)
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.boxrec_search_rx = Some(rx);
+        app.boxrec_search_loading = true;
+        tx.send(app::BoxRecSearchBgEvent::Results {
+            side: FighterSide::FighterA,
+            query: "usyk".to_string(),
+            fighters: vec![
+                boxing_core::BoxRecFighter {
+                    full_name: "Oleksandr Usyk".to_string(),
+                    boxrec_id: "659772".to_string(),
+                    description: Some("Ukrainian boxer".to_string()),
+                },
+                boxing_core::BoxRecFighter {
+                    full_name: "Other Usyk".to_string(),
+                    boxrec_id: "999999".to_string(),
+                    description: None,
+                },
+            ],
+        })
+        .unwrap();
+        app.on_tick(Duration::from_millis(50));
+
+        assert!(!app.boxrec_search_loading);
+        assert_eq!(app.boxrec_search_results.len(), 2);
+
+        // Navigate down/up with j/k and select Oleksandr Usyk with Enter
+        handle_key_event(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+        assert_eq!(app.boxrec_search_idx, 1);
+        handle_key_event(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
+        assert_eq!(app.boxrec_search_idx, 0);
+        handle_key_event(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+
+        assert!(!app.boxrec_search_open);
+        assert_eq!(app.input_fighter_a, "Oleksandr Usyk");
+        assert_eq!(app.input_new_boxrec_a.as_deref(), Some("659772"));
+        assert_eq!(
+            app.form_field,
+            FormField::FighterB,
+            "Selecting Fighter 1 when Fighter 2 is empty should advance to Fighter 2"
+        );
+
+        // Search Fighter 2 ("dubois") — finds saved match instantly offline
+        for ch in "dubois".chars() {
+            handle_key_event(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+        }
+        handle_key_event(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        assert!(app.boxrec_search_open);
+        assert_eq!(app.boxrec_search_results.len(), 1);
+        assert_eq!(app.boxrec_search_results[0].full_name, "Daniel Dubois");
+        assert_eq!(app.boxrec_search_results[0].boxrec_id, "787430");
+
+        // Error event from background search surfaces cleanly without clearing instant local match
+        let (err_tx, err_rx) = std::sync::mpsc::channel();
+        app.boxrec_search_rx = Some(err_rx);
+        err_tx
+            .send(app::BoxRecSearchBgEvent::Error {
+                side: FighterSide::FighterB,
+                query: "dubois".to_string(),
+                message: "Offline mode".to_string(),
+            })
+            .unwrap();
+        app.on_tick(Duration::from_millis(50));
+        assert_eq!(app.boxrec_search_error.as_deref(), Some("Offline mode"));
+        assert_eq!(app.boxrec_search_results.len(), 1);
+
+        // Select Daniel Dubois and submit the match
+        handle_key_event(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.input_fighter_b, "Daniel Dubois");
+        assert_eq!(app.input_new_boxrec_b.as_deref(), Some("787430"));
+
+        handle_key_event(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.screen, Screen::Scoring);
+        let created = app.current_match.as_ref().expect("created match");
+        assert_eq!(created.fighter_a, "Oleksandr Usyk");
+        assert_eq!(created.fighter_a_boxrec_id.as_deref(), Some("659772"));
+        assert_eq!(created.fighter_b, "Daniel Dubois");
+        assert_eq!(created.fighter_b_boxrec_id.as_deref(), Some("787430"));
+
+        // Editing a fighter name manually after BoxRec selection must clear the stale BoxRec ID
+        app.open_new_match_form();
+        app.input_fighter_a = "Oleksandr Usyk".to_string();
+        app.input_new_boxrec_a = Some("659772".to_string());
+        handle_key_event(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+        assert!(
+            app.input_new_boxrec_a.is_none(),
+            "Manually editing fighter name must clear previously linked BoxRec ID"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

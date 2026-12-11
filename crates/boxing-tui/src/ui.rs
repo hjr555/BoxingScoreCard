@@ -515,7 +515,7 @@ fn draw_zx_spectrum_guide(f: &mut Frame, area: Rect) {
 }
 
 fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
-    let area = centered_modal(64, 18, f.area());
+    let area = centered_modal(68, 18, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -547,22 +547,30 @@ fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
         }
     };
 
+    let fa_title = match app.input_new_boxrec_a.as_deref() {
+        Some(id) => format!(" Fighter 1 (Red Corner) · BoxRec #{} ", id),
+        None => " Fighter 1 (Red Corner) ".to_string(),
+    };
     let (fa_vis, fa_cur) =
         visible_input_window(&app.input_fighter_a, inner[0].width.saturating_sub(2));
     let fa = Paragraph::new(fa_vis).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" Fighter 1 (Red Corner) ")
+            .title(fa_title)
             .border_style(field_style(FormField::FighterA)),
     );
     f.render_widget(fa, inner[0]);
 
+    let fb_title = match app.input_new_boxrec_b.as_deref() {
+        Some(id) => format!(" Fighter 2 (Blue Corner) · BoxRec #{} ", id),
+        None => " Fighter 2 (Blue Corner) ".to_string(),
+    };
     let (fb_vis, fb_cur) =
         visible_input_window(&app.input_fighter_b, inner[1].width.saturating_sub(2));
     let fb = Paragraph::new(fb_vis).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" Fighter 2 (Blue Corner) ")
+            .title(fb_title)
             .border_style(field_style(FormField::FighterB)),
     );
     f.render_widget(fb, inner[1]);
@@ -587,10 +595,12 @@ fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
     );
     f.render_widget(rds, inner[3]);
 
-    match app.form_field {
-        FormField::FighterA => set_input_cursor_at(f, inner[0], fa_cur),
-        FormField::FighterB => set_input_cursor_at(f, inner[1], fb_cur),
-        FormField::Date | FormField::Rounds => {}
+    if !app.boxrec_search_open {
+        match app.form_field {
+            FormField::FighterA => set_input_cursor_at(f, inner[0], fa_cur),
+            FormField::FighterB => set_input_cursor_at(f, inner[1], fb_cur),
+            FormField::Date | FormField::Rounds => {}
+        }
     }
 
     if let Some(ref err) = app.modal_error {
@@ -604,15 +614,161 @@ fn draw_new_match_modal(f: &mut Frame, app: &mut App) {
         f.render_widget(err_line, inner[4]);
     }
 
-    let help_text = if app.form_field == FormField::Date {
-        "[←/→] Day  [[/]] Month  [-/+] Year  [T]oday  [Enter] Start"
-    } else {
-        "[Tab/↑/↓] Field   [Enter] Next/Start   [Esc] Cancel"
+    let help_text = match app.form_field {
+        FormField::FighterA | FormField::FighterB => {
+            "[Ctrl+F] BoxRec  [Tab] Field  [Enter] Next/Start  [Esc] Cancel"
+        }
+        FormField::Date => "[←/→] Day  [[/]] Month  [-/+] Year  [T]oday  [Enter] Start",
+        FormField::Rounds => "[←/→] Rounds  [Tab/↑/↓] Field  [Enter] Next/Start  [Esc] Cancel",
     };
     let help = Paragraph::new(help_text)
         .alignment(Alignment::Center)
         .style(Style::default().fg(Color::Green));
     f.render_widget(help, inner[5]);
+
+    if app.boxrec_search_open {
+        app.clickable_links.clear();
+        draw_boxrec_search_overlay(f, app);
+    }
+}
+
+fn draw_boxrec_search_overlay(f: &mut Frame, app: &App) {
+    let area = centered_modal(66, 14, f.area());
+    f.render_widget(Clear, area);
+
+    let corner_label = match app.boxrec_search_side {
+        FighterSide::FighterA => "Red Corner",
+        FighterSide::FighterB => "Blue Corner",
+    };
+    let max_q = (area.width as usize).saturating_sub(32).max(8);
+    let clipped_query = truncate_with_ellipsis(&app.boxrec_search_query, max_q);
+    let block = Block::default()
+        .title(format!(
+            " BoxRec Search — {}: \"{}\" ",
+            corner_label, clipped_query
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .style(Style::default().bg(Color::Black).fg(Color::White));
+    let inner_area = block.inner(area);
+    f.render_widget(block, area);
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(1)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner_area);
+
+    let status_max_w = rows[0].width as usize;
+    let (status_text, status_style) = if app.boxrec_search_loading {
+        let msg = if app.boxrec_search_results.is_empty() {
+            "Searching BoxRec..."
+        } else {
+            "Showing saved matches — searching BoxRec..."
+        };
+        (
+            msg.to_string(),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else if let Some(ref err) = app.boxrec_search_error {
+        (
+            truncate_with_ellipsis(err, status_max_w),
+            Style::default()
+                .fg(Color::LightRed)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else if app.boxrec_search_results.is_empty() {
+        (
+            "No matching fighters found.".to_string(),
+            Style::default().fg(Color::Yellow),
+        )
+    } else {
+        let count = app.boxrec_search_results.len();
+        (
+            format!(
+                "{} fighter{} found — populates full name & BoxRec ID",
+                count,
+                if count == 1 { "" } else { "s" }
+            ),
+            Style::default().fg(Color::Gray),
+        )
+    };
+    f.render_widget(
+        Paragraph::new(status_text).style(status_style),
+        rows[0],
+    );
+
+    let max_visible = rows[1].height as usize;
+    let avail_w = rows[1].width as usize;
+    let scroll_start = if app.boxrec_search_idx >= max_visible && max_visible > 0 {
+        app.boxrec_search_idx + 1 - max_visible
+    } else {
+        0
+    };
+
+    let name_w = 24usize.min(avail_w.saturating_sub(14));
+    let id_w = 9usize;
+    let desc_w = avail_w.saturating_sub(3 + name_w + 1 + id_w + 2);
+
+    let mut result_lines: Vec<Line> = Vec::new();
+    for (idx, fighter) in app
+        .boxrec_search_results
+        .iter()
+        .enumerate()
+        .skip(scroll_start)
+        .take(max_visible)
+    {
+        let selected = idx == app.boxrec_search_idx;
+        let marker = if selected { " ▸ " } else { "   " };
+        let name_str = format!(
+            "{:<width$}",
+            truncate_with_ellipsis(&fighter.full_name, name_w),
+            width = name_w
+        );
+        let id_str = format!(
+            "{:<width$}",
+            truncate_with_ellipsis(&format!("#{}", fighter.boxrec_id), id_w),
+            width = id_w
+        );
+        let desc_raw = fighter.description.as_deref().unwrap_or("");
+        let desc_str = if desc_w > 0 && !desc_raw.is_empty() {
+            format!("  {}", truncate_with_ellipsis(desc_raw, desc_w))
+        } else {
+            String::new()
+        };
+
+        if selected {
+            let full = format!("{}{} {}{}", marker, name_str, id_str, desc_str);
+            let padded = format!("{:<width$}", truncate_with_ellipsis(&full, avail_w), width = avail_w);
+            result_lines.push(Line::from(Span::styled(
+                padded,
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        } else {
+            result_lines.push(Line::from(vec![
+                Span::raw(marker),
+                Span::styled(name_str, Style::default().fg(Color::White)),
+                Span::raw(" "),
+                Span::styled(id_str, Style::default().fg(Color::Yellow)),
+                Span::styled(desc_str, Style::default().fg(Color::DarkGray)),
+            ]));
+        }
+    }
+    f.render_widget(Paragraph::new(result_lines), rows[1]);
+
+    let help = Paragraph::new("[↑/↓] Select   [Enter] Use Fighter   [Esc] Back")
+        .alignment(Alignment::Center)
+        .style(Style::default().fg(Color::Green).add_modifier(Modifier::BOLD));
+    f.render_widget(help, rows[2]);
 }
 
 fn draw_boxrec_modal(f: &mut Frame, app: &mut App) {
@@ -2273,6 +2429,47 @@ mod tests {
                 .to_string();
         let settings_err = render_to_string(&mut app, 80, 24);
         assert!(settings_err.contains('…'));
+    }
+
+    #[test]
+    fn test_new_match_boxrec_search_modal_renders_cleanly_at_80x24() {
+        let repo = JsonMatchRepository::new(PathBuf::from("nonexistent_boxrec_ui.json"));
+        let service = ScoringService::new(repo);
+        let mut app = App::new(service);
+        app.open_new_match_form();
+        app.input_fighter_a = "usyk".to_string();
+
+        // 1. New Match modal advertises Ctrl+F BoxRec lookup and shows linked ID badge when set
+        app.input_new_boxrec_a = Some("659772".to_string());
+        let modal_str = render_to_string(&mut app, 80, 24);
+        assert!(modal_str.contains("[Ctrl+F] BoxRec"));
+        assert!(modal_str.contains("BoxRec #659772"));
+        assert!(app.clickable_links.is_empty());
+
+        // 2. BoxRec search overlay renders cleanly at 80x24 with results and keyboard hints
+        app.boxrec_search_open = true;
+        app.boxrec_search_side = FighterSide::FighterA;
+        app.boxrec_search_query = "usyk".to_string();
+        app.boxrec_search_results = vec![
+            boxing_core::BoxRecFighter {
+                full_name: "Oleksandr Usyk".to_string(),
+                boxrec_id: "659772".to_string(),
+                description: Some("Ukrainian professional boxer".to_string()),
+            },
+            boxing_core::BoxRecFighter {
+                full_name: "Daniel Dubois".to_string(),
+                boxrec_id: "787430".to_string(),
+                description: Some("British boxer".to_string()),
+            },
+        ];
+        let overlay_str = render_to_string(&mut app, 80, 24);
+        assert!(overlay_str.contains("BoxRec Search"));
+        assert!(overlay_str.contains("Oleksandr Usyk"));
+        assert!(overlay_str.contains("#659772"));
+        assert!(overlay_str.contains("[↑/↓] Select"));
+        assert!(overlay_str.contains("[Enter] Use Fighter"));
+        assert!(overlay_str.contains("[Esc] Back"));
+        assert!(app.clickable_links.is_empty());
     }
 
     fn buffer_to_svg(buf: &ratatui::buffer::Buffer, title: &str) -> String {

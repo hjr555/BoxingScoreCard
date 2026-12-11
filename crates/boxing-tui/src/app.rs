@@ -1,8 +1,8 @@
 use boxing_core::{
-    fighter_last_name, merge_matches, AppSettings, BoxingMatch, DropboxClient, FighterSide,
-    FinishMethod, JsonMatchRepository, JsonSettingsRepository, MatchOutcome, MatchTimer,
-    PkceSession, ScoringService, SyncOutcome, TimerPhase, DEFAULT_DROPBOX_REMOTE_PATH,
-    DEFAULT_SCHEDULED_ROUNDS,
+    fighter_last_name, merge_fighter_results, merge_matches, search_local_fighters, AppSettings,
+    BoxRecFighter, BoxingMatch, DropboxClient, FighterSide, FinishMethod, JsonMatchRepository,
+    JsonSettingsRepository, MatchOutcome, MatchTimer, PkceSession, ScoringService, SyncOutcome,
+    TimerPhase, TimerPrompt, DEFAULT_DROPBOX_REMOTE_PATH, DEFAULT_SCHEDULED_ROUNDS,
 };
 use chrono::{Local, Months, NaiveDate};
 use std::{
@@ -125,6 +125,20 @@ pub enum DropboxBgEvent {
     Error(String),
 }
 
+#[derive(Debug, Clone)]
+pub enum BoxRecSearchBgEvent {
+    Results {
+        side: FighterSide,
+        query: String,
+        fighters: Vec<BoxRecFighter>,
+    },
+    Error {
+        side: FighterSide,
+        query: String,
+        message: String,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormField {
     FighterA,
@@ -200,8 +214,20 @@ pub struct App {
     pub form_field: FormField,
     pub input_fighter_a: String,
     pub input_fighter_b: String,
+    pub input_new_boxrec_a: Option<String>,
+    pub input_new_boxrec_b: Option<String>,
     pub input_date: NaiveDate,
     pub input_rounds: u8,
+
+    // Inline BoxRec fighter search overlay state (New Match modal)
+    pub boxrec_search_open: bool,
+    pub boxrec_search_side: FighterSide,
+    pub boxrec_search_query: String,
+    pub boxrec_search_loading: bool,
+    pub boxrec_search_error: Option<String>,
+    pub boxrec_search_results: Vec<BoxRecFighter>,
+    pub boxrec_search_idx: usize,
+    pub boxrec_search_rx: Option<Receiver<BoxRecSearchBgEvent>>,
 
     // Post-hoc BoxRec ID editor state
     pub boxrec_target_match_id: Option<Uuid>,
@@ -273,8 +299,18 @@ impl App {
             form_field: FormField::FighterA,
             input_fighter_a: String::new(),
             input_fighter_b: String::new(),
+            input_new_boxrec_a: None,
+            input_new_boxrec_b: None,
             input_date: today,
             input_rounds: DEFAULT_SCHEDULED_ROUNDS,
+            boxrec_search_open: false,
+            boxrec_search_side: FighterSide::FighterA,
+            boxrec_search_query: String::new(),
+            boxrec_search_loading: false,
+            boxrec_search_error: None,
+            boxrec_search_results: Vec::new(),
+            boxrec_search_idx: 0,
+            boxrec_search_rx: None,
             boxrec_target_match_id: None,
             boxrec_target_title: String::new(),
             boxrec_fighter_a_name: String::new(),
@@ -602,10 +638,165 @@ impl App {
         self.form_field = FormField::FighterA;
         self.input_fighter_a.clear();
         self.input_fighter_b.clear();
+        self.input_new_boxrec_a = None;
+        self.input_new_boxrec_b = None;
         self.input_date = Local::now().date_naive();
         self.input_rounds = DEFAULT_SCHEDULED_ROUNDS;
+        self.close_boxrec_search();
         self.screen = Screen::NewMatch;
         self.status_message = "New match".to_string();
+    }
+
+    pub fn close_boxrec_search(&mut self) {
+        self.boxrec_search_open = false;
+        self.boxrec_search_loading = false;
+        self.boxrec_search_error = None;
+        self.boxrec_search_results.clear();
+        self.boxrec_search_idx = 0;
+        self.boxrec_search_rx = None;
+    }
+
+    pub fn start_new_match_boxrec_search(&mut self) {
+        let (side, raw_query) = match self.form_field {
+            FormField::FighterA => (FighterSide::FighterA, self.input_fighter_a.as_str()),
+            FormField::FighterB => (FighterSide::FighterB, self.input_fighter_b.as_str()),
+            FormField::Date | FormField::Rounds => return,
+        };
+        let query = raw_query.trim().to_string();
+        if query.is_empty() {
+            self.modal_error = Some("Type a fighter name before searching BoxRec.".to_string());
+            return;
+        }
+
+        self.modal_error = None;
+        let local = search_local_fighters(&self.matches, &query, 8);
+        self.boxrec_search_open = true;
+        self.boxrec_search_side = side;
+        self.boxrec_search_query = query.clone();
+        self.boxrec_search_error = None;
+        self.boxrec_search_results = local;
+        self.boxrec_search_idx = 0;
+
+        #[cfg(not(test))]
+        {
+            self.boxrec_search_loading = true;
+            let (tx, rx) = mpsc::channel();
+            self.boxrec_search_rx = Some(rx);
+            let query_bg = query;
+            thread::spawn(move || {
+                let client = boxing_core::BoxRecSearchClient::default();
+                match client.search_fighters(&query_bg, 8) {
+                    Ok(fighters) => {
+                        let _ = tx.send(BoxRecSearchBgEvent::Results {
+                            side,
+                            query: query_bg,
+                            fighters,
+                        });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(BoxRecSearchBgEvent::Error {
+                            side,
+                            query: query_bg,
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+
+        #[cfg(test)]
+        {
+            self.boxrec_search_loading = false;
+            self.boxrec_search_rx = None;
+        }
+    }
+
+    pub fn poll_boxrec_search_events(&mut self) {
+        let recv_res = match self.boxrec_search_rx {
+            Some(ref rx) => rx.try_recv(),
+            None => return,
+        };
+        let event = match recv_res {
+            Ok(ev) => ev,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.boxrec_search_rx = None;
+                self.boxrec_search_loading = false;
+                if self.boxrec_search_results.is_empty() {
+                    self.boxrec_search_error = Some("BoxRec search interrupted.".to_string());
+                }
+                return;
+            }
+        };
+        self.boxrec_search_rx = None;
+        self.boxrec_search_loading = false;
+
+        match event {
+            BoxRecSearchBgEvent::Results {
+                side,
+                query,
+                fighters,
+            } => {
+                if !self.boxrec_search_open
+                    || self.boxrec_search_side != side
+                    || self.boxrec_search_query != query
+                {
+                    return;
+                }
+                let local = search_local_fighters(&self.matches, &query, 8);
+                let merged = merge_fighter_results(local, fighters, 8);
+                self.boxrec_search_results = merged;
+                if self.boxrec_search_results.is_empty() {
+                    self.boxrec_search_idx = 0;
+                    self.boxrec_search_error =
+                        Some(format!("No BoxRec fighters found for \"{}\".", query));
+                } else {
+                    self.boxrec_search_idx = self
+                        .boxrec_search_idx
+                        .min(self.boxrec_search_results.len() - 1);
+                    self.boxrec_search_error = None;
+                }
+            }
+            BoxRecSearchBgEvent::Error {
+                side,
+                query,
+                message,
+            } => {
+                if !self.boxrec_search_open
+                    || self.boxrec_search_side != side
+                    || self.boxrec_search_query != query
+                {
+                    return;
+                }
+                self.boxrec_search_error = Some(message);
+            }
+        }
+    }
+
+    pub fn apply_selected_boxrec_fighter(&mut self) {
+        let Some(selected) = self.boxrec_search_results.get(self.boxrec_search_idx).cloned() else {
+            return;
+        };
+        let side = self.boxrec_search_side;
+        match side {
+            FighterSide::FighterA => {
+                self.input_fighter_a = selected.full_name.clone();
+                self.input_new_boxrec_a = Some(selected.boxrec_id.clone());
+                if self.input_fighter_b.trim().is_empty() {
+                    self.form_field = FormField::FighterB;
+                }
+            }
+            FighterSide::FighterB => {
+                self.input_fighter_b = selected.full_name.clone();
+                self.input_new_boxrec_b = Some(selected.boxrec_id.clone());
+            }
+        }
+        self.modal_error = None;
+        self.status_message = format!(
+            "Selected {} (BoxRec #{})",
+            selected.full_name, selected.boxrec_id
+        );
+        self.close_boxrec_search();
     }
 
     pub fn step_input_date_days(&mut self, delta: i64) {
@@ -940,8 +1131,16 @@ impl App {
         }
         let date = self.input_date;
 
-        match self.service.create_match(a, b, date, self.input_rounds) {
+        match self.service.create_match_with_boxrec(
+            a,
+            b,
+            self.input_new_boxrec_a.clone(),
+            self.input_new_boxrec_b.clone(),
+            date,
+            self.input_rounds,
+        ) {
             Ok(created) => {
+                self.close_boxrec_search();
                 self.modal_error = None;
                 self.reload_matches();
                 self.spawn_dropbox_sync_if_active();
@@ -1086,12 +1285,8 @@ impl App {
             }
         } else if let Some(next_rnd) = next_round_num {
             if let Some(ref mut timer) = self.timer {
-                // Keep timer aligned with the newly opened round unless currently in the break leading into it
-                let in_matching_break = matches!(
-                    timer.phase,
-                    TimerPhase::InBreak { next_round, .. } if next_round == next_rnd
-                );
-                if !in_matching_break {
+                // Only start the timer from Ready; never reset an active round or break clock
+                if matches!(timer.phase, TimerPhase::Ready { .. }) {
                     timer.sync_to_round(next_rnd);
                 }
             }
@@ -1494,14 +1689,61 @@ impl App {
         self.scorecard_scroll = None;
     }
 
+    pub fn handle_timer_prompt(&mut self, prompt: TimerPrompt) {
+        self.alert_until = Some(Instant::now() + Duration::from_secs(4));
+
+        if let TimerPrompt::RoundStarted { round } = prompt {
+            let mut last_locked = None;
+            loop {
+                let should_lock = self
+                    .current_match
+                    .as_ref()
+                    .and_then(|m| m.active_round.as_ref())
+                    .map(|active| !active.is_walkout() && active.round_number < round)
+                    .unwrap_or(false);
+                if !should_lock {
+                    break;
+                }
+                let locked = self
+                    .current_match
+                    .as_mut()
+                    .and_then(|m| m.lock_round());
+                if let Some(score) = locked {
+                    last_locked = Some(score);
+                } else {
+                    break;
+                }
+            }
+            if let Some(locked) = last_locked {
+                if self.save_current_match() {
+                    self.scorecard_scroll = None;
+                    self.status_message = format!(
+                        "R{} locked ({}-{}) — Round {}",
+                        locked.round_number,
+                        locked.fighter_a_score,
+                        locked.fighter_b_score,
+                        round
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn skip_timer_phase(&mut self) {
+        let prompt = self.timer.as_mut().and_then(|t| t.skip_phase());
+        if let Some(p) = prompt {
+            self.handle_timer_prompt(p);
+        }
+    }
+
     pub fn on_tick(&mut self, delta: Duration) {
         self.poll_release_check();
         self.poll_dropbox_events();
+        self.poll_boxrec_search_events();
         if self.screen == Screen::Scoring {
-            if let Some(ref mut timer) = self.timer {
-                if timer.tick(delta).is_some() {
-                    self.alert_until = Some(Instant::now() + Duration::from_secs(4));
-                }
+            let prompt = self.timer.as_mut().and_then(|t| t.tick(delta));
+            if let Some(p) = prompt {
+                self.handle_timer_prompt(p);
             }
         }
     }

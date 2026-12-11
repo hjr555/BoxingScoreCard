@@ -1,3 +1,4 @@
+pub mod boxrec;
 pub mod dropbox;
 pub mod models;
 pub mod service;
@@ -5,6 +6,10 @@ pub mod settings;
 pub mod storage;
 pub mod timer;
 
+pub use boxrec::{
+    merge_fighter_results, search_local_fighters, BoxRecFighter, BoxRecSearchClient,
+    BoxRecSearchError, BoxRecSearchTransport, CurlBoxRecSearchTransport,
+};
 pub use dropbox::{
     build_curl_args, build_curl_config, merge_matches, resolve_match_conflict,
     CurlDropboxTransport, DropboxClient, DropboxError, DropboxTransport, HttpResponse,
@@ -602,5 +607,128 @@ mod tests {
             !path_copy.exists(),
             "TempFileGuard must delete temp file automatically on drop"
         );
+    }
+
+    #[test]
+    fn test_boxrec_search_client_parses_wikidata_p1967_offline_issue_28() {
+        struct MockBoxRecTransport;
+        impl BoxRecSearchTransport for MockBoxRecTransport {
+            fn get(&self, url: &str) -> Result<dropbox::HttpResponse, BoxRecSearchError> {
+                if url.contains("list=search") {
+                    if url.contains("fail500") {
+                        return Ok(dropbox::HttpResponse {
+                            status: 500,
+                            body: "upstream error".to_string(),
+                        });
+                    }
+                    Ok(dropbox::HttpResponse {
+                        status: 200,
+                        body: r#"{
+                            "query": {
+                                "search": [
+                                    {"title": "Q2072909"},
+                                    {"title": "Q9999999"},
+                                    {"title": "Q28842567"}
+                                ]
+                            }
+                        }"#
+                        .to_string(),
+                    })
+                } else if url.contains("action=wbgetentities") {
+                    Ok(dropbox::HttpResponse {
+                        status: 200,
+                        body: r#"{
+                            "entities": {
+                                "Q28842567": {
+                                    "labels": {"en": {"value": "Daniel Dubois"}},
+                                    "descriptions": {"en": {"value": "British boxer"}},
+                                    "claims": {
+                                        "P1967": [{"mainsnak": {"datavalue": {"value": "787430"}}}]
+                                    }
+                                },
+                                "Q9999999": {
+                                    "labels": {"en": {"value": "Invalid Entry"}},
+                                    "claims": {
+                                        "P1967": [{"mainsnak": {"datavalue": {"value": "not-digits"}}}]
+                                    }
+                                },
+                                "Q2072909": {
+                                    "labels": {"en": {"value": "Oleksandr Usyk"}},
+                                    "descriptions": {"en": {"value": "Ukrainian boxer"}},
+                                    "claims": {
+                                        "P1967": [{"mainsnak": {"datavalue": {"value": "659772"}}}]
+                                    }
+                                }
+                            }
+                        }"#
+                        .to_string(),
+                    })
+                } else {
+                    Err(BoxRecSearchError::Network(format!("unexpected URL: {}", url)))
+                }
+            }
+        }
+
+        let client = BoxRecSearchClient::new(MockBoxRecTransport);
+
+        // Empty query fails cleanly without touching network
+        assert!(matches!(
+            client.search_fighters("   ", 8),
+            Err(BoxRecSearchError::EmptyQuery)
+        ));
+
+        // Non-200 surfaces typed API error
+        assert!(matches!(
+            client.search_fighters("fail500", 8),
+            Err(BoxRecSearchError::Api { status: 500, .. })
+        ));
+
+        // Parses P1967 entities, skips invalid non-digit IDs, and preserves Wikidata search order
+        let results = client.search_fighters("Usyk", 8).expect("search fighters");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].full_name, "Oleksandr Usyk");
+        assert_eq!(results[0].boxrec_id, "659772");
+        assert_eq!(results[0].description.as_deref(), Some("Ukrainian boxer"));
+        assert_eq!(results[1].full_name, "Daniel Dubois");
+        assert_eq!(results[1].boxrec_id, "787430");
+    }
+
+    #[test]
+    fn test_boxrec_local_fighter_search_deduplicates_and_ranks_prefix_matches() {
+        let date = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let mut m1 = BoxingMatch::new("Oleksandr Usyk", "Daniel Dubois", date);
+        m1.set_boxrec_id(FighterSide::FighterA, "659772");
+        m1.set_boxrec_id(FighterSide::FighterB, "787430");
+
+        let mut m2 = BoxingMatch::new("Daniel Dubois", "Anthony Joshua", date);
+        m2.set_boxrec_id(FighterSide::FighterA, "787430"); // duplicate ID across fights
+        // Joshua intentionally has no BoxRec ID
+
+        let mut m3 = BoxingMatch::new("Dubois Junior", "Tyson Fury", date);
+        m3.set_boxrec_id(FighterSide::FighterA, "111222");
+        m3.set_boxrec_id(FighterSide::FighterB, "479205");
+
+        let local = search_local_fighters(&[m1, m2, m3], "dubois", 8);
+        assert_eq!(local.len(), 2, "Duplicate BoxRec IDs must be deduplicated");
+        // Prefix match ("Dubois Junior") ranks ahead of surname prefix ("Daniel Dubois")
+        assert_eq!(local[0].full_name, "Dubois Junior");
+        assert_eq!(local[0].boxrec_id, "111222");
+        assert_eq!(local[1].full_name, "Daniel Dubois");
+        assert_eq!(local[1].boxrec_id, "787430");
+
+        // Merging prefers remote metadata while retaining local-only fighters
+        let remote = vec![BoxRecFighter {
+            full_name: "Daniel Dubois".to_string(),
+            boxrec_id: "787430".to_string(),
+            description: Some("British heavyweight boxer".to_string()),
+        }];
+        let merged = merge_fighter_results(local, remote, 8);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].boxrec_id, "787430");
+        assert_eq!(
+            merged[0].description.as_deref(),
+            Some("British heavyweight boxer")
+        );
+        assert_eq!(merged[1].boxrec_id, "111222");
     }
 }

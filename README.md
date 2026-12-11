@@ -21,9 +21,9 @@ Keyboard driven, round-by-round fight scores, pre-fight walkouts, round timers, 
 
 - **10-Point Must Scoring**: Starts both fighters at 10 points each round with single-keystroke point deductions (`-1`), restorations (`+1`), round lock-in, and multi-step undo.
 - **Pre-Fight Walkout**: Score the ring walks before Round 1 (or revisit anytime with `0`) without affecting the official fight total.
-- **Round & Break Timer**: Tracks 3-minute rounds, 1-minute breaks, and 10-second warnings without blocking manual scoring.
+- **Round & Break Timer**: Tracks 3-minute rounds, 1-minute breaks, and 10-second warnings. Automatically locks the previous round when the break finishes and the next round starts, without blocking manual scoring or resetting the clock.
 - **Stoppages & Decisions**: Record `TKO`, `KO`, `RTD`, `DQ`, `TD`, or full-distance `DEC` outcomes at any point, with clear `WINNER` / `LOSER` status cards on completed fights.
-- **BoxRec Profiles**: Attach Fighter BoxRec IDs (`b`) to any match and open their BoxRec profile in your browser via keyboard (`o` in the BoxRec modal) or by clicking underlined fighter names.
+- **BoxRec Lookup & Profiles**: Search BoxRec by fighter name (`Ctrl+F`) while creating a match to populate full fighter names and BoxRec IDs, or attach/open BoxRec profiles anytime (`b` to edit, `o` or click underlined fighter names to open).
 - **Dropbox Cloud Sync**: Sync scorecards automatically across devices via the Dropbox API (`s` for Settings) using OAuth2 PKCE or an access token—no Dropbox desktop client required.
 - **Release Update Indicator**: Displays the current version in the top bar and highlights update notifications (`u` or click) when a newer GitHub release is available.
 
@@ -48,9 +48,9 @@ By default, your scorecards are saved automatically to `matches.json` in the cur
 
 ## Quick Start: Scoring a Fight
 
-1. **Create a Match**: Press `n` on the **Matches** screen, enter the two fighter names, adjust the date (`←`/`→` day, `[`/`]` month, `-`/`+` year, `t` today) and scheduled rounds (`←` / `→`), then press `Enter`.
+1. **Create a Match**: Press `n` on the **Matches** screen, enter the two fighter names (or type a partial name and press `Ctrl+F` to search BoxRec and fill in the fighter's full name and BoxRec ID), adjust the date (`←`/`→` day, `[`/`]` month, `-`/`+` year, `t` today) and scheduled rounds (`←` / `→`), then press `Enter`.
 2. **Score the Walkout**: Deduct points with `1` (Fighter 1) or `2` (Fighter 2), then press `Enter` to lock the walkout and start Round 1.
-3. **Score Each Round**: Both fighters start each round at `10`. Press `1` or `2` to deduct points (`9`, `8`, etc.) and `Enter` or `Space` to lock the round and advance.
+3. **Score Each Round**: Both fighters start each round at `10`. Press `1` or `2` to deduct points (`9`, `8`, etc.). Each round stays open through the 1-minute break and automatically locks when the bell rings for the next round—or press `Enter` / `Space` anytime to lock early without resetting the timer.
 4. **Finish the Fight**: Locking the final scheduled round automatically computes a decision from your scorecard. If the fight ends early, press `f` to record a stoppage or technical decision.
 
 ---
@@ -76,6 +76,7 @@ By default, your scorecards are saved automatically to `matches.json` in the cur
 | Action | Shortcut |
 | :--- | :--- |
 | **Switch Field** | `Tab`, `Shift+Tab`, `↑`, or `↓` |
+| **Search BoxRec by Fighter Name** | `Ctrl+F` on Fighter 1 / 2 (`↑`/`↓` select, `Enter` use, `Esc` back) |
 | **Adjust Date** | `←` / `→` (Day), `[` / `]` (Month), `-` / `+` (Year), `t` (Today) |
 | **Adjust Rounds** | `←` / `→` or `-` / `+` |
 | **Next Field / Start Fight** | `Enter` |
@@ -89,7 +90,7 @@ By default, your scorecards are saved automatically to `matches.json` in the cur
 | **Restore 1 pt (Fighter 1)** | `w` (or `!`) |
 | **Deduct 1 pt (Fighter 2)** | `2` or `→` |
 | **Restore 1 pt (Fighter 2)** | `e` (or `@`) |
-| **Lock Walkout / Round** | `Enter` or `Space` |
+| **Lock Walkout / Round** | `Enter` or `Space` (official rounds also auto-lock at end of break) |
 | **Scroll Scorecard** | `↑` / `↓`, `k` / `j`, `PgUp` / `PgDn`, `Home` / `End` |
 | **Finish Match (Stoppage / Decision)** | `f` |
 | **Edit Walkout Score** | `0` |
@@ -167,6 +168,7 @@ cargo test
 - **`crates/boxing-core`**: Core domain library
   - [`BoxingMatch`](crates/boxing-core/src/models.rs): Match state, walkout and round scoring, outcomes (`TKO`, `KO`, `RTD`, `DQ`, `TD`, `DEC`), and undo logic.
   - [`MatchTimer`](crates/boxing-core/src/timer.rs): Round and break countdown timer with 10-second alerts.
+  - [`BoxRecSearchClient`](crates/boxing-core/src/boxrec.rs): Fighter name lookup combining saved match history and Wikidata `P1967` BoxRec IDs.
   - [`MatchRepository`](crates/boxing-core/src/storage.rs) & [`JsonMatchRepository`](crates/boxing-core/src/storage.rs): Persistence trait and atomic JSON file storage.
   - [`AppSettings`](crates/boxing-core/src/settings.rs) & [`DropboxClient`](crates/boxing-core/src/dropbox.rs): Application settings persistence, OAuth2 PKCE authentication, and multi-device Dropbox sync.
   - [`ScoringService`](crates/boxing-core/src/service.rs): Application service coordinating match operations and storage.

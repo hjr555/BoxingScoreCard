@@ -64,8 +64,8 @@ impl TimerPrompt {
                     format!("{}s break", break_duration_secs)
                 };
                 format!(
-                    "🔔 End of R{} — {} ([Enter] Lock R{})",
-                    after_round, break_label, after_round
+                    "🔔 End of R{} — {} (auto-locks at bell)",
+                    after_round, break_label
                 )
             }
             TimerPrompt::FinalBell { final_round } => {

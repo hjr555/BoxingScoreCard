@@ -36,7 +36,19 @@ impl<R: MatchRepository> ScoringService<R> {
         date: NaiveDate,
         scheduled_rounds: u8,
     ) -> Result<BoxingMatch, StorageError> {
-        let boxing_match = BoxingMatch::with_config(
+        self.create_match_with_boxrec(fighter_a, fighter_b, None, None, date, scheduled_rounds)
+    }
+
+    pub fn create_match_with_boxrec(
+        &self,
+        fighter_a: impl Into<String>,
+        fighter_b: impl Into<String>,
+        fighter_a_boxrec_id: Option<String>,
+        fighter_b_boxrec_id: Option<String>,
+        date: NaiveDate,
+        scheduled_rounds: u8,
+    ) -> Result<BoxingMatch, StorageError> {
+        let mut boxing_match = BoxingMatch::with_config(
             fighter_a,
             fighter_b,
             date,
@@ -44,6 +56,12 @@ impl<R: MatchRepository> ScoringService<R> {
             crate::models::DEFAULT_ROUND_DURATION_SECS,
             crate::models::DEFAULT_BREAK_DURATION_SECS,
         );
+        if let Some(id_a) = fighter_a_boxrec_id {
+            boxing_match.set_boxrec_id(FighterSide::FighterA, id_a);
+        }
+        if let Some(id_b) = fighter_b_boxrec_id {
+            boxing_match.set_boxrec_id(FighterSide::FighterB, id_b);
+        }
         self.repository.save_match(&boxing_match)?;
         Ok(boxing_match)
     }
